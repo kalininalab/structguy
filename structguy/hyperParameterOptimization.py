@@ -500,7 +500,7 @@ def bayesian_optimisation(
         n_iters = 4
 
     if config.multi_gpu > 1:
-        n_iters = max([2**(n_params-2), 8])
+        n_iters = min([64, max([2**(n_params-2), 8])])
 
     return_cv_obj = cv_obj
 
