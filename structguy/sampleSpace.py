@@ -1,3 +1,4 @@
+import io
 import os
 import sys
 import numpy as np
@@ -29,16 +30,27 @@ from structman.base_utils.base_utils import pack, unpack, Slotted_obj
 MAX_PACKED_MATRIX_BYTES = 2**31
 
 
+class _NumpyCompatUnpickler(pickle.Unpickler):
+    """Reads pickles written under numpy 2.x, which reference numpy._core.* instead of numpy.core.*"""
+    def find_class(self, module, name):
+        if module == 'numpy._core' or module.startswith('numpy._core.'):
+            try:
+                return super().find_class(module, name)
+            except (ModuleNotFoundError, AttributeError):
+                module = 'numpy.core' + module[len('numpy._core'):]
+        return super().find_class(module, name)
+
+
 def load_samples_dump(path):
     """Loads a SampleSpace.dump file, which is either packed or (for large feature matrices) a pickle."""
     with open(path, 'rb') as f:
         if f.peek(1)[:1] == b'\x80':
-            return pickle.load(f)
+            return _NumpyCompatUnpickler(f).load()
         packed = f.read()
     try:
         return unpack(packed)
     except zstd.Error:
-        return pickle.loads(packed)
+        return _NumpyCompatUnpickler(io.BytesIO(packed)).load()
 
 
 class Sample(Slotted_obj):
