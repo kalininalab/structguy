@@ -164,6 +164,10 @@ class Config:
         self.path_to_features_file = None
         self.path_to_processed_features_file = None
         self.path_to_imputed_features_file = None
+        # variant_features: sequences (one per line) of substitution variants of a protein in path_to_features_file,
+        # and optionally that protein's id (otherwise the most identical wildtype sequence)
+        self.path_to_variants_file = None
+        self.variant_protein = None
         self.path_structural_feature_table = None
         # StructMAn's <session>.expanded_features_<N>.tsv (--local_features N): the rows of the
         # features table plus the features of each position's interacting positions. When
@@ -1115,6 +1119,10 @@ class Config:
                 setattr(self, parameter_name, round(value))
             elif str(target_type).count('float') > 0 and isinstance(value, float):
                 setattr(self, parameter_name, value)
+            elif target_type is float and isinstance(value, int) and not isinstance(value, bool):
+                # e.g. an integer hyperparameter loaded as 31.000000000000004 and then
+                # clipped onto its int search limit
+                setattr(self, parameter_name, float(value))
             else:
                 raise TypeError(f"Value for {parameter_name} should be typed as a {target_type}, but given was: {value} ({type(value)})")
         else:
