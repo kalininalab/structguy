@@ -240,6 +240,11 @@ def learn(config: Config):
         # With --random_start, the HPO starts from the best of n random hyperparameter sets
         # instead of a model trained on the given/default hyperparameters.
         scores = first_scores = None
+        # Covers the model the HPO starts from as well, otherwise the incumbent would be a three model
+        # ensemble that the single model candidates are compared against. Reset before the final evaluation.
+        config.use_one_sub_slice = config.hpo_single_model and config.hyperOptimization in ("bayesianComplete", "threeDim")
+        if config.use_one_sub_slice:
+            config.logger.info("--hpo_single_model: the HPO trains one model per CV fold, the first inner split only")
         if config.hpo_random_start and config.hyperOptimization in ("bayesianComplete", "threeDim"):
             scores, first_scores = hpo.random_start(
                 config,
@@ -323,6 +328,8 @@ def learn(config: Config):
                 config.logger.info("Hyperparamter optimization skipped")
             if config.hpo_random_start:
                 config.logger.info("--random_start ignored, since no hyperparameter optimization is performed")
+
+        config.use_one_sub_slice = False
 
         lopo_scores = {}
 

@@ -106,6 +106,19 @@ class Config:
         # process for this long, ends the subspace. Lower limits: both grow with the measured candidate durations.
         self.hpo_result_timeout_h = 10.0
         self.hpo_subspace_timeout_h = 20.0
+        # Wall time limit of a single HPO candidate in hours, counted from its dispatch (queue time included). Lower
+        # limit: it grows to 6 x the median candidate duration. A candidate over it is cancelled and enters the
+        # gaussian process as a failed evaluation, the search goes on. 0: no limit
+        self.hpo_candidate_timeout_h = 8.0
+        # Values of local_features_N measured once before the first round, in ascending order with everything else
+        # at the incumbent (e.g. 0,1,2,3,5,8). Empty: no sweep
+        self.hpo_local_features_grid = []
+        # Score gain over the best smaller N that the sweep demands before it adopts a larger N
+        self.hpo_local_features_min_gain = 0.002
+        # Folds (the first ones) on which the sweep screens every N before the full cross validation. 0: no screen
+        self.hpo_local_features_screen_folds = 1
+        # Upper limit of local_features_N in the HPO. 0: the parameter is not searched
+        self.hpo_local_features_max = 20
         # HPO candidates evaluated beyond those that fill the GPU slots; they wait in ray's queue and take
         # the GPUs the running candidates leave idle in their last sub-slices. 0: one candidate at a time
         self.hpo_queued_candidates = 1
@@ -255,6 +268,10 @@ class Config:
         self.hpo_do_forest_param = True
         self.hpo_do_sample_weighting = True
         # Start the HPO from the best of n random hyperparameter sets instead of the given ones
+        # --hpo_single_model: the HPO trains one model per CV fold instead of one per inner split
+        self.hpo_single_model = False
+        # True while that applies, set around the HPO in learn.py
+        self.use_one_sub_slice = False
         self.hpo_random_start = False
         self.hpo_random_start_rounds = 20
 
@@ -611,6 +628,24 @@ class Config:
 
             elif opt == 'hpo_noise_gate':
                 self.hpo_noise_gate = float(arg)
+
+            elif opt == 'hpo_candidate_timeout_h':
+                self.hpo_candidate_timeout_h = float(arg)
+
+            elif opt == 'hpo_queued_candidates':
+                self.hpo_queued_candidates = int(arg)
+
+            elif opt == 'hpo_local_features_grid':
+                self.hpo_local_features_grid = [int(value) for value in arg.split(',') if value.strip()]
+
+            elif opt == 'hpo_local_features_min_gain':
+                self.hpo_local_features_min_gain = float(arg)
+
+            elif opt == 'hpo_local_features_screen_folds':
+                self.hpo_local_features_screen_folds = int(arg)
+
+            elif opt == 'hpo_local_features_max':
+                self.hpo_local_features_max = int(arg)
 
             elif opt == 'hpo_explore_prob':
                 self.hpo_explore_prob = float(arg)

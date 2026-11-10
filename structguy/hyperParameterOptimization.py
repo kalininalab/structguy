@@ -629,6 +629,20 @@ def hpo_guard_limits(config, n_params: int, durations: list[float]) -> tuple[flo
     return result_limit, subspace_limit
 
 
+def hpo_candidate_limit(config, durations: list[float]) -> float | None:
+    """Seconds a single candidate may run before it is cancelled, None without a limit.
+
+    The guards above end a whole subspace; this one only ends the candidate that holds the GPU. It scales with the
+    measured durations so that big datasets, where every candidate takes hours, are not cut.
+    """
+    limit = float(getattr(config, 'hpo_candidate_timeout_h', 8.0)) * 3600.0
+    if limit <= 0:
+        return None
+    if durations:
+        limit = max(limit, 6.0 * float(np.median(durations)))
+    return limit
+
+
 def expected_improvement(x, gaussian_process, evaluated_loss, greater_is_better=False, n_params=1):
     """expected_improvement
     Expected improvement acquisition function.
@@ -1322,7 +1336,8 @@ def bayesian_optimisation(
             n_cv_folds = min(config.cv_hpo_limiter, config.crossValidation_fold)
         else:
             n_cv_folds = config.crossValidation_fold
-        models_per_candidate = max(1, n_cv_folds * (config.crossValidation_fold - 1))
+        models_per_fold = 1 if getattr(config, 'use_one_sub_slice', False) else config.crossValidation_fold - 1
+        models_per_candidate = max(1, n_cv_folds * models_per_fold)
         filling_procs = max(1, math.ceil(model_slots / models_per_candidate))
         # Candidates beyond those that fill the slots wait in ray's queue and take the GPUs the
         # running ones leave idle: with 12 models on 8 slots, the second half wave of every
@@ -1422,6 +1437,32 @@ def bayesian_optimisation(
                     remote_processes[i][0].put(next_sample)
                     dispatch_times[i] = time.time()
                     in_flight[i] = next_sample
+            # A candidate over its time limit is replaced like a lost worker and judged as a failed evaluation, so
+            # the gaussian process learns about the region. It does not count against hpo_max_worker_restarts.
+            candidate_limit = hpo_candidate_limit(config, durations)
+            if candidate_limit is not None:
+                for i, sample in enumerate(in_flight):
+                    if sample is None or dones[i] or i in lost_candidates:
+                        continue
+                    candidate_time = time.time() - dispatch_times[i]
+                    if candidate_time <= candidate_limit:
+                        continue
+                    config.logger.warning(
+                        f"HPO candidate timeout: worker {i} ran its candidate for {candidate_time / 3600:.2f} h "
+                        f"(limit {candidate_limit / 3600:.2f} h), cancelled and scored as a failed evaluation: {trace.describe(sample)}"
+                    )
+                    try:
+                        ray.cancel(remote_processes[i][2])
+                    except (TypeError, ray.exceptions.RayError) as e:
+                        config.logger.info(f"Could not cancel para_eval process: {e}")
+                    for old_queue in remote_processes[i][:2]:
+                        try:
+                            old_queue.shutdown()
+                        except Exception:
+                            pass
+                    remote_processes[i] = launch_worker(i)
+                    worker_starts[i] = 0
+                    lost_candidates[i] = sample
             n_of_sent_hpo_sets = sum(sample is not None for sample in in_flight)
             if all(dones):
                 break
@@ -1616,6 +1657,14 @@ def bayesian_optimisation(
                         f"cancelled {len(running)} candidate(s) in flight, running for {', '.join(running) or '-'}"
                     )
                     config.logger.warning(trace.guard_note)
+                    # Cancelled candidates enter the history like failed evaluations: the parent subspaces inherit
+                    # it, and without them the same expensive region is proposed again
+                    censored_target = gp_target(None)
+                    if censored_target is not None:
+                        for sample in in_flight:
+                            if sample is not None:
+                                x_list.append(sample)
+                                y_list.append(censored_target)
 
             if not all_done:
                 if message_counter < 10000:
@@ -2191,9 +2240,10 @@ def initParameters(
     if not split_fs_parameters:
         parameters = fs_parameters
 
-    if config.hpo_do_feat_selection and do_feat_selection:
+    local_features_max = int(getattr(config, "hpo_local_features_max", 20))
+    if config.hpo_do_feat_selection and do_feat_selection and local_features_max > 0:
         # Evaluated by trainForest itself (featureSelection.filterLocalFeatures), like corr_thresh
-        parameters["local_features_N"] = Parameter("local_features_N", "integer", half_step_limits=[0, 20])
+        parameters["local_features_N"] = Parameter("local_features_N", "integer", half_step_limits=[0, local_features_max])
 
     if config.hpo_do_forest_param:
         if config.hpo_do_feat_selection and do_feat_selection:
@@ -2574,6 +2624,203 @@ def reconcile_with_archive(config: util.Config, archive, best_scores, first_scor
     return archive, archive[1], archive[2]
 
 
+def evaluate_candidate_with_limit(config, store, config_ref_container, sample, limit_seconds):
+    """Evaluate one candidate in a para_eval worker and cancel it after limit_seconds.
+
+    Returns (status, scores, first_scores, seconds) with status "ok", "failed" or "timeout".
+    """
+    com_queue = Queue()
+    out_queue = Queue()
+    worker = para_eval.options(num_cpus=0.5, num_gpus=0).remote(
+        com_queue, out_queue, store, max(1, config.proc_n), config.multi_gpu, 0, config_ref_container
+    )
+    start = time.time()
+    status, scores, first_scores = "timeout", None, None
+    try:
+        com_queue.put(sample)
+        while time.time() - start <= limit_seconds:
+            if not out_queue.empty():
+                message = out_queue.get(timeout=0.5)
+                if message[0] != "started":
+                    _, scores, _, first_scores = message
+                    status = "failed" if getattr(scores, "failed_folds", 0) > 0 else "ok"
+                    break
+            elif ray.wait([worker], timeout=0)[0]:
+                # para_eval only ends by itself after its stop signal, so it died
+                status = "failed"
+                break
+            time.sleep(1)
+    finally:
+        try:
+            ray.cancel(worker)
+        except (TypeError, ray.exceptions.RayError) as e:
+            config.logger.info(f"Could not cancel para_eval process: {e}")
+        for queue in (com_queue, out_queue):
+            try:
+                queue.shutdown()
+            except Exception:
+                pass
+    return status, scores, first_scores, time.time() - start
+
+
+def run_local_features_stage(config, samples, sweep_parameter, store, values, limit, min_gain, noise, known, label):
+    """Evaluates the values of local_features_N in the given order and logs a table of the results.
+
+    known: {N: (scores, first_scores)} that need no evaluation. A value replaces the current choice if it beats it by
+    min_gain. Returns (rows, chosen, largest_completed), with chosen = (N, score, scores, first_scores) or None and
+    rows of (N, score, train score, features, seconds, status).
+    """
+    from structguy.featureSelection import filterLocalFeatures
+
+    config_ref_container = [ray.put(config)]
+    rows = []
+    chosen = None
+    largest_completed = None
+    n_below_best = 0
+    for n_local in values:
+        sweep_parameter.setValue(config, n_local)
+        n_features = len(samples.feature_names) - len(filterLocalFeatures(config, samples.feature_names))
+        if n_local in known:
+            status, seconds = "incumbent", 0.0
+            scores, n_first_scores = known[n_local]
+        else:
+            status, scores, n_first_scores, seconds = evaluate_candidate_with_limit(config, store, config_ref_container, np.array([float(n_local)]), limit)
+
+        score = None
+        if status in ("ok", "incumbent"):
+            score = util.get_objective_score(config, scores, feature_penalty=config.feature_penalty)
+            if score is None or score != score:
+                status = "failed"
+
+        if status not in ("ok", "incumbent"):
+            rows.append((n_local, None, None, n_features, seconds, status))
+            config.logger.warning(f"local_features_N {label} stopped at N={n_local}: {status} after {seconds / 3600:.2f} h")
+            break
+
+        train_scores = getattr(scores, "train_scores", None)
+        train_score = None if train_scores is None else util.get_objective_score(config, train_scores, feature_penalty=config.feature_penalty)
+        rows.append((n_local, score, train_score, n_features, seconds, status))
+        largest_completed = n_local
+
+        if chosen is None or score > chosen[1] + min_gain:
+            chosen = (n_local, score, scores, n_first_scores)
+            n_below_best = 0
+        elif score < chosen[1] - noise:
+            n_below_best += 1
+            if n_below_best >= 2:
+                config.logger.info(f"local_features_N {label} stopped at N={n_local}: two successive values below the best by more than {noise:.6f}")
+                break
+        else:
+            n_below_best = 0
+
+    config.logger.info(f"=========== local_features_N {label} ===========")
+    config.logger.info("N    score      train      features   hours  status")
+    for n_local, score, train_score, n_features, seconds, status in rows:
+        score_text = "-" if score is None else f"{score:.6f}"
+        train_text = "-" if train_score is None else f"{train_score:.6f}"
+        config.logger.info(f"{n_local:<4d} {score_text:<10} {train_text:<10} {n_features:<10d} {seconds / 3600:<6.2f} {status}")
+
+    return rows, chosen, largest_completed
+
+
+def sweep_local_features(
+    config: util.Config,
+    cv_obj: DataSAIL_cv,
+    parameter_sets,
+    best_scores: util.Scores,
+    first_scores: util.Scores,
+    samples: SampleSpace | None,
+    raw_feature_matrix_store_id: ray.ObjectRef | None,
+    scores_are_fresh: bool,
+):
+    """Measure the values of hpo_local_features_grid in ascending order, all else at the incumbent.
+
+    local_features_N multiplies the features, so a joint search cannot afford it: candidates with a large N never
+    finished within the guards and the gaussian process learned nothing about them. A larger N is adopted only if it
+    beats the best smaller one by hpo_local_features_min_gain. A stage stops at the first N that fails or runs over
+    its time limit, and after two successive N clearly below the best.
+
+    With hpo_local_features_screen_folds > 0 every N, the smallest included, is first screened on that many folds,
+    under a proportionally shorter time limit. Only the N that score above the smallest N there reach the full cross
+    validation, so the decision still rests on all folds. The search range of the following optimization ends at the
+    largest N that completed the full cross validation.
+
+    Must run on the seeds of the current round, with no para_eval workers in flight. scores_are_fresh: best_scores
+    was measured on these seeds, so the incumbent's N needs no second evaluation.
+    Returns (best_scores, first_scores, whether the incumbent's N changed).
+    """
+    grid = sorted({int(value) for value in (getattr(config, "hpo_local_features_grid", None) or [])})
+    if not grid:
+        return best_scores, first_scores, False
+    if config.multi_gpu < 1 or samples is None:
+        config.logger.warning(f"Skipping the local_features_N sweep: it needs a GPU run and a sample space ({config.multi_gpu=}, samples is None: {samples is None})")
+        return best_scores, first_scores, False
+
+    min_gain = float(getattr(config, "hpo_local_features_min_gain", 0.002))
+    noise = min_gain / 2.0
+    limit = hpo_candidate_limit(config, [])
+    if limit is None:
+        limit = math.inf
+
+    sweep_parameter = Parameter("local_features_N", "integer", half_step_limits=[0, max(grid)])
+    incumbent_n = int(round(config.local_features_N))
+    store, _ = init_para_eval_store(config, cv_obj, [sweep_parameter], raw_feature_matrix_store_id, first_scores, samples)
+
+    full_cv_values = grid
+    n_folds = int(config.crossValidation_fold)
+    screen_folds = int(getattr(config, "hpo_local_features_screen_folds", 1))
+    if 0 < screen_folds < n_folds and len(grid) > 1:
+        # Set both: trainForest only derives cv_counters from the limiter itself when it is None
+        saved_fold_limit = (config.cv_hpo_limiter, config.cv_counters)
+        config.cv_hpo_limiter = screen_folds
+        config.cv_counters = list(getattr(cv_obj, "slices", cv_obj).keys())[:screen_folds]
+        config.logger.info(f"local_features_N sweep: screening on the folds {config.cv_counters} of {n_folds}")
+        try:
+            # An infinite gain keeps the smallest N as the reference. One fold holds fewer proteins, the noise of a
+            # score grows with the square root of that
+            screen_rows, baseline, _ = run_local_features_stage(
+                config, samples, sweep_parameter, store, grid, limit * screen_folds / n_folds, math.inf,
+                noise * math.sqrt(n_folds / screen_folds), {}, "screen",
+            )
+        finally:
+            config.cv_hpo_limiter, config.cv_counters = saved_fold_limit
+
+        if baseline is None:
+            sweep_parameter.setValue(config, incumbent_n)
+            config.logger.warning(f"The local_features_N screen produced no score for N={grid[0]}, keeping N={incumbent_n}")
+            return best_scores, first_scores, False
+
+        survivors = [row[0] for row in screen_rows[1:] if row[1] is not None and row[1] > baseline[1]]
+        config.logger.info(f"local_features_N screen: N={survivors} scored above N={baseline[0]} ({baseline[1]:.6f}) and reach the full cross validation")
+        full_cv_values = [baseline[0]] + survivors
+
+    known = {incumbent_n: (best_scores, first_scores)} if scores_are_fresh and best_scores is not None else {}
+    _, chosen, largest_completed = run_local_features_stage(
+        config, samples, sweep_parameter, store, full_cv_values, limit, min_gain, noise, known, "sweep",
+    )
+
+    if chosen is None:
+        sweep_parameter.setValue(config, incumbent_n)
+        config.logger.warning(f"The local_features_N sweep produced no score, keeping N={incumbent_n}")
+        return best_scores, first_scores, False
+
+    chosen_n, chosen_score, chosen_scores, chosen_first_scores = chosen
+    sweep_parameter.setValue(config, chosen_n)
+    config.logger.info(f"local_features_N sweep result: N={chosen_n}, score {chosen_score:.6f}, required gain per step {min_gain:.6f}; search range now ends at N={largest_completed}")
+    config.logger.info("==============================================")
+
+    for parameter_set in parameter_sets:
+        parameter = parameter_set.get("local_features_N")
+        if parameter is None:
+            continue
+        if largest_completed < 1:
+            del parameter_set["local_features_N"]
+        else:
+            parameter.half_step_limits = [0, min(parameter.half_step_limits[1], largest_completed)]
+
+    return chosen_scores, chosen_first_scores, chosen_n != incumbent_n
+
+
 def threeDimHyperOptimization(
     config: util.Config,
     cv_obj: DataSAIL_cv,
@@ -2653,6 +2900,22 @@ def threeDimHyperOptimization(
                 config, archive, best_scores, first_scores
             )
             util.set_estimation_delta(config, first_scores, best_scores)
+
+        if n == 1 and not debug:
+            best_scores, first_scores, local_features_changed = sweep_local_features(
+                config,
+                cv_obj,
+                (fss_parameters, fs_parameters, parameters),
+                best_scores,
+                first_scores,
+                samples,
+                raw_feature_matrix_store_id,
+                scores_are_fresh=crn,
+            )
+            if local_features_changed:
+                # The sweep's decision has to survive the archive check, which only compares scores
+                archive = (config.snapshotHyperParameter(), best_scores, first_scores)
+                util.set_estimation_delta(config, first_scores, best_scores)
 
         if not debug:
             for param in [fss_parameters]:
