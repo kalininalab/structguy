@@ -118,7 +118,7 @@ class Config:
         # Folds (the first ones) on which the sweep screens every N before the full cross validation. 0: no screen
         self.hpo_local_features_screen_folds = 1
         # Upper limit of local_features_N in the HPO. 0: the parameter is not searched
-        self.hpo_local_features_max = 20
+        self.hpo_local_features_max = 3
         # HPO candidates evaluated beyond those that fill the GPU slots; they wait in ray's queue and take
         # the GPUs the running candidates leave idle in their last sub-slices. 0: one candidate at a time
         self.hpo_queued_candidates = 1
@@ -211,6 +211,15 @@ class Config:
         self.msa_dbs = ['gpw_distant', 'gpw_close']
         #self.gpw_dbs = ['ref50', 'ref90']
         self.gpw_dbs = []
+        # StructureDCA-like features of the stacked alignments (structure_dca.py), with couplings between the
+        # positions of path_interacting_positions_table. s0 turns interaction strengths into pair weights s / (s + s0).
+        # Fits get sdca_num_threads threads, the largest ones up to sdca_max_threads. The contact graphs leave out the
+        # interactions weaker than sdca_min_strength.
+        self.sdca_features = True
+        self.sdca_strength_s0 = 10.0
+        self.sdca_min_strength = 10.0
+        self.sdca_num_threads = 2
+        self.sdca_max_threads = 8
 
         self.mmseqs_search_db_ref50 = ""
         self.mmseqs_search_db_ref90 = ""
@@ -274,6 +283,8 @@ class Config:
         self.use_one_sub_slice = False
         self.hpo_random_start = False
         self.hpo_random_start_rounds = 20
+        # --legacy_corr_filter: the correlation filter before the best-first rewrite, for comparisons
+        self.legacy_corr_filter = False
 
         self.hp_outputFile = "hyperparameters.conf"
 
@@ -809,6 +820,24 @@ class Config:
 
             elif opt == 'Path_to_structman_alignments_folder':
                 self.path_to_structman_alignments = arg
+
+            elif opt == 'sdca_features':
+                if arg == 'True':
+                    self.sdca_features = True
+                elif arg == 'False':
+                    self.sdca_features = False
+
+            elif opt == 'sdca_strength_s0':
+                self.sdca_strength_s0 = float(arg)
+
+            elif opt == 'sdca_num_threads':
+                self.sdca_num_threads = int(arg)
+
+            elif opt == 'sdca_max_threads':
+                self.sdca_max_threads = int(arg)
+
+            elif opt == 'sdca_min_strength':
+                self.sdca_min_strength = float(arg)
 
             elif opt == 'Path_to_sequences_file':
                 self.path_to_sequence_fasta = arg

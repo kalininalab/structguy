@@ -11,6 +11,7 @@ from scipy import stats
 from structguy import reguFeatureSelectionRegressor as reguFSreg
 from structguy import reguFeatureSelectionClassificator as reguFSclf
 from structguy import featureAnalysis, trainForest
+from structguy.consts import EXCLUDED_FEATURES
 from structguy.sampleSpace import splitDataSet
 from structguy.support_classes import CrossValidationSlice
 from structman.base_utils.base_utils import pack, unpack, add_to_times
@@ -689,6 +690,12 @@ def filterLocalFeatures(
     return feats_to_filter
 
 
+def left_out_features(config: Config, feature_names) -> list[str]:
+    """The features a model is trained without: consts.EXCLUDED_FEATURES, as processed dumps written before a feature
+    was excluded still have its column."""
+    return [feat_name for feat_name in feature_names if feat_name in EXCLUDED_FEATURES]
+
+
 def filterCorrelatedFeats(
     config: Config,
     feat_corr_matrix,
@@ -696,8 +703,77 @@ def filterCorrelatedFeats(
     custom_tresh = None,
     excluded = None
 ):
-    # excluded: features already removed, they are part of the result and cannot cause the filtering of others
+    """The features that correlate above the threshold with a better one (coverage times the absolute correlation with
+    the target), from a pair-wise coverage of 1 %.
 
+    The features are visited from the best down, and one is kept unless it correlates with a feature kept before. So a
+    feature that is filtered itself never causes the filtering of another (a ~ b and a ~ c, with b better than a
+    better than c, but c not ~ b, keep c), and the result does not depend on the order of the features.
+    excluded: features already removed, they are part of the result and cannot cause the filtering of others
+    """
+    # getattr: configs pickled with models from before the switch
+    if getattr(config, 'legacy_corr_filter', False):
+        return filter_correlated_feats_legacy(config, feat_corr_matrix, feature_names, custom_tresh=custom_tresh, excluded=excluded)
+    if custom_tresh is None:
+        thresh = config.corr_thresh
+    else:
+        thresh = custom_tresh
+    feats_to_filter = set(excluded) if excluded is not None else set()
+    n_feats = len(feature_names)
+
+    try:
+        corr_array = np.asarray(feat_corr_matrix)
+    except (TypeError, ValueError):
+        corr_array = None
+    if corr_array is not None and corr_array.dtype.kind == 'f' and corr_array.ndim == 3 and corr_array.shape[0] == n_feats:
+        with np.errstate(invalid='ignore'):
+            candidates = (np.abs(corr_array[:, :, 0]) > thresh) & (corr_array[:, :, 3] > 0.01)
+        np.fill_diagonal(candidates, False)
+        diagonal = np.arange(n_feats)
+        scores = corr_array[diagonal, diagonal, 1].astype(np.float64) * np.abs(corr_array[diagonal, diagonal, 4])
+    else:
+        candidates = np.zeros((n_feats, n_feats), dtype=np.bool_)
+        scores = np.empty(n_feats, dtype=np.float64)
+        for feat_nr_a in range(n_feats):
+            for feat_nr_b in range(n_feats):
+                corr, cov_a, _, cov_both, tv_corr_a, _ = feat_corr_matrix[feat_nr_a][feat_nr_b]
+                candidates[feat_nr_a, feat_nr_b] = feat_nr_a != feat_nr_b and abs(corr) > thresh and cov_both > 0.01
+            scores[feat_nr_a] = cov_a * abs(tv_corr_a)
+    # Features without a score (constant over the samples) last; ties in the order of the features
+    scores = np.nan_to_num(scores, nan=-np.inf)
+
+    kept = np.zeros(n_feats, dtype=np.bool_)
+    for feat_nr in np.argsort(-scores, kind='stable'):
+        feat_name = feature_names[feat_nr]
+        if feat_name in feats_to_filter:
+            continue
+        better = np.flatnonzero(candidates[feat_nr] & kept)
+        if len(better) == 0:
+            kept[feat_nr] = True
+            continue
+        feats_to_filter.add(feat_name)
+        if config.verbosity >= 4:
+            corr = feat_corr_matrix[feat_nr][better[0]][0]
+            config.logger.info(f'Filtering {feat_name} due its {corr=} to {feature_names[better[0]]}')
+
+    if config.verbosity >= 1:
+        n_excluded = len(set(excluded)) if excluded is not None else 0
+        config.logger.info(f'Filtering correlated features {thresh=}: {len(feats_to_filter) - n_excluded} of {len(feature_names) - n_excluded} features filtered')
+
+    return list(feats_to_filter)
+
+
+def filter_correlated_feats_legacy(
+    config: Config,
+    feat_corr_matrix,
+    feature_names,
+    custom_tresh = None,
+    excluded = None
+):
+    """The correlation filter before the best-first rewrite of filterCorrelatedFeats (--legacy_corr_filter), for
+    comparisons: the pairs in the order of the features, the worse feature of a pair is filtered, also when the better
+    one was filtered before (so the result depends on the order of the features).
+    """
     if custom_tresh is None:
         thresh = config.corr_thresh
     else:
@@ -733,7 +809,6 @@ def filterCorrelatedFeats(
             feat_score_b = cov_b * abs(tv_corr_b)
 
             if abs(corr) > thresh and cov_both > 0.01:
-                
                 if feat_score_a > feat_score_b:
                     feats_to_filter.add(feat_name_b)
                     if config.verbosity >= 4:
@@ -745,7 +820,7 @@ def filterCorrelatedFeats(
 
     if config.verbosity >= 1:
         n_excluded = len(set(excluded)) if excluded is not None else 0
-        config.logger.info(f'Filtering correlated features {thresh=}: {len(feats_to_filter) - n_excluded} of {len(feature_names) - n_excluded} features filtered')
+        config.logger.info(f'Filtering correlated features (legacy filter) {thresh=}: {len(feats_to_filter) - n_excluded} of {len(feature_names) - n_excluded} features filtered')
 
     return list(feats_to_filter)
 

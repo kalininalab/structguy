@@ -2240,9 +2240,11 @@ def initParameters(
     if not split_fs_parameters:
         parameters = fs_parameters
 
-    local_features_max = int(getattr(config, "hpo_local_features_max", 20))
+    local_features_max = int(getattr(config, "hpo_local_features_max", 3))
     if config.hpo_do_feat_selection and do_feat_selection and local_features_max > 0:
         # Evaluated by trainForest itself (featureSelection.filterLocalFeatures), like corr_thresh
+        # The incumbent has to lie inside the search range
+        config.local_features_N = min(int(round(config.local_features_N)), local_features_max)
         parameters["local_features_N"] = Parameter("local_features_N", "integer", half_step_limits=[0, local_features_max])
 
     if config.hpo_do_forest_param:
@@ -2749,7 +2751,8 @@ def sweep_local_features(
     was measured on these seeds, so the incumbent's N needs no second evaluation.
     Returns (best_scores, first_scores, whether the incumbent's N changed).
     """
-    grid = sorted({int(value) for value in (getattr(config, "hpo_local_features_grid", None) or [])})
+    local_features_max = int(getattr(config, "hpo_local_features_max", 3))
+    grid = sorted({int(value) for value in (getattr(config, "hpo_local_features_grid", None) or []) if int(value) <= local_features_max})
     if not grid:
         return best_scores, first_scores, False
     if config.multi_gpu < 1 or samples is None:

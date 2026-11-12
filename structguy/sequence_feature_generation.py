@@ -17,7 +17,7 @@ import numpy as np
 from pathlib import Path
 from ray.util.queue import Queue
 
-from structguy import msa, consts, util
+from structguy import msa, consts, util, structure_dca
 from structguy.msa import computeMSA, calcGPW
 from structguy.sequence_util import parseFromFasta, parseFasta, check_psic_file
 from structman.base_utils.base_utils import pack, unpack
@@ -63,6 +63,12 @@ def initFeatures(config, samples):
         samples.addFeature(f"gemme_evolCombi {feature_name_tag} {db_name}", "real", group="evolutionary")
 
         samples.addFeature(f"MSA depth {feature_name_tag} {db_name}", "integer", group="evolutionary")
+
+    # getattr: configs pickled with models from before the StructureDCA features
+    if getattr(config, 'sdca_features', False) and getattr(config, 'path_interacting_positions_table', None) is not None:
+        for db_name in config.msa_dbs:
+            for feat_name, mutation_specific in structure_dca.feature_names(db_name):
+                samples.addFeature(feat_name, "real", group="evolutionary", mutation_specific=mutation_specific)
 
     samples.addFeature("Sequence Position Number", "integer", group="amino acid properties")
     samples.addFeature("Relative Sequence Position", "real", group="amino acid properties")
@@ -1999,6 +2005,11 @@ def getSequenceFeatures(config, samples, n_of_processes=6, update_mode=False):
             prot_mut_map[u_ac] = []
         prot_mut_map[u_ac].append(aac)
 
+    # After the GEMME jobs: call_gemme rewrites the alignments it cleans
+    def msa_file(prot_id, seq_list_id):
+        return f'{config.msa_folder_path}/{clean_prot_id(prot_id)}/{seq_list_id}/{clean_prot_id(prot_id)}_{seq_list_id}.fasta'
+    sdca_refs = structure_dca.submit_sdca_jobs(config, samples, prot_mut_map, msa_file)
+
     for u_ac in prot_mut_map:
         aacs = prot_mut_map[u_ac]
 
@@ -2066,6 +2077,16 @@ def getSequenceFeatures(config, samples, n_of_processes=6, update_mode=False):
                         feature_values[feat_name] = ([], [])
                     feature_values[feat_name][0].append((prot_id, aac))
                     feature_values[feat_name][1].append(value)
+
+    with util.log_timing(config, f'getSequenceFeatures: {len(sdca_refs)} StructureDCA jobs'):
+        sdca_results = ray.get(sdca_refs)
+    for prot_id, sdca_features in sdca_results:
+        for aac, values in sdca_features.items():
+            for value, feat_name in values:
+                if feat_name not in feature_values:
+                    feature_values[feat_name] = ([], [])
+                feature_values[feat_name][0].append((prot_id, aac))
+                feature_values[feat_name][1].append(value)
 
     # Column-wise, as value-wise insertion into the feature matrix is slow. The order per feature is kept,
     # so a later value of a sample wins, as with addValue.

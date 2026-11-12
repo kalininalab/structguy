@@ -29,7 +29,7 @@ except ImportError:
 from structman.base_utils.base_utils import pack
 
 from structguy import featureAnalysis, featureGenerator, sampleSpace, trainForest
-from structguy.featureSelection import filterCorrelatedFeats
+from structguy.featureSelection import filterCorrelatedFeats, left_out_features
 from structguy.featureGenerator import load_data_for_pred
 from structguy import hyperParameterOptimization as hpo
 from structguy.results_analysis import Results, write_protein_wise_performances
@@ -176,8 +176,12 @@ def learn(config: Config):
     with log_timing(config, 'build_model: feature correlations, if not loaded'):
         samples.ensure_feat_corr_matrix(config)
 
+    # Passed as excluded: removed with the correlated features, they cannot cause the filtering of others
+    left_out_feats = left_out_features(config, samples.feat_pos_dict)
+    if left_out_feats:
+        config.logger.info(f'Training without {len(left_out_feats)} features of the processed features, e.g. {left_out_feats[:5]}')
     with log_timing(config, 'build_model: initial correlation filter'):
-        feats_to_filter = set(filterCorrelatedFeats(config, samples.feat_corr_matrix, samples.feature_names, custom_tresh=0.97))
+        feats_to_filter = set(filterCorrelatedFeats(config, samples.feat_corr_matrix, samples.feature_names, custom_tresh=0.97, excluded=left_out_feats))
 
     if config.verbosity >= 4:
         config.logger.info(f'Feats_to_filter from initial correlation filter: {feats_to_filter}')
@@ -580,6 +584,19 @@ def val_to_str(val):
         val_str = f"{val:.{prec}f}"
     return val_str
 
+def prediction_label(model_name: str, path_to_model: str, model_config) -> str:
+    """The model name with the hyperparameter file the model was trained with and the time the model file was written,
+    e.g. goldstandard_strict_v5_2_df_deep_ot_hp-hp_nov_04_2026_trained-2026-11-10_1935: models retrained on the same
+    dataset then do not overwrite each other's predictions. Parts that are unknown are left out."""
+    parts = [model_name]
+    hyperparameters_path = getattr(model_config, 'hyperparameters_path', None)
+    if hyperparameters_path:
+        parts.append(f'hp-{os.path.splitext(os.path.basename(hyperparameters_path))[0]}')
+    if os.path.isfile(path_to_model):
+        parts.append(f'trained-{time.strftime("%Y-%m-%d_%H%M", time.localtime(os.path.getmtime(path_to_model)))}')
+    return '_'.join(parts)
+
+
 def evaluate_dataset(config: Config, preloaded_model=None):
     t0 = time.time()
     extern_feature_names_list: list[str]
@@ -599,6 +616,8 @@ def evaluate_dataset(config: Config, preloaded_model=None):
         model_name = model_filename.split("trained_on_")[1]
     else:
         model_name = model_filename
+    output_label = prediction_label(model_name, config.path_to_model, model_config)
+    config.logger.info(f'Prediction outputs are labeled {output_label}')
 
     if config.verbosity >= 2:
         config.logger.info(f"{type(extern_feature_names_list)=} {extern_feature_names_list[:5]}\n...\n{extern_feature_names_list[-5:]}")
@@ -775,7 +794,7 @@ def evaluate_dataset(config: Config, preloaded_model=None):
         else:
             metric_mm_preds = None
 
-        per_entry_file = f"{config.outfolder}/predictions_by_{model_name}_per_entry.tsv"
+        per_entry_file = f"{config.outfolder}/predictions_by_{output_label}_per_entry.tsv"
         with open(per_entry_file, "w") as f:
             f.write("Input entry\tVariant\tTrue value\tPredicted effect value\tProtein ID\n")
             for entry_id, variant, true_value, pred_value, protein_id in single_records + multi_records:
@@ -950,7 +969,7 @@ def evaluate_dataset(config: Config, preloaded_model=None):
     # Single SAV results with signed correlations, matching the "Prot-wise mean signed spearman" log line
     if prot_wise_raw_spearmans is not None:
         write_protein_wise_performances(
-            f"{config.outfolder}/protein_wise_results.tsv",
+            f"{config.outfolder}/protein_wise_results_by_{output_label}.tsv",
             prot_wise_raw_spearmans,
             protein_info,
             err_corrs
@@ -1161,24 +1180,24 @@ def evaluate_dataset(config: Config, preloaded_model=None):
             full_eval_lines.append(full_eval_line)
 
 
-    predictions_file = f"{config.outfolder}/predictions_by_{model_name}.tsv"
+    predictions_file = f"{config.outfolder}/predictions_by_{output_label}.tsv"
     f = open(predictions_file, "w")
     f.write("".join(lines))
     f.close()
     if config.target_values is not None:
-        eval_predictions_file = f"{config.outfolder}/predictions_by_{model_name}_with_eval.tsv"
+        eval_predictions_file = f"{config.outfolder}/predictions_by_{output_label}_with_eval.tsv"
         f = open(eval_predictions_file, "w")
         f.write("".join(eval_lines))
         f.close()
 
-        full_eval_predictions_file = f"{config.outfolder}/predictions_by_{model_name}_full_eval.tsv"
+        full_eval_predictions_file = f"{config.outfolder}/predictions_by_{output_label}_full_eval.tsv"
         f = open(full_eval_predictions_file, "w")
         f.write("".join(full_eval_lines))
         f.close()
 
     if config.produce_scatterplot and config.target_values is not None:
-        scatterfile = f"{config.outfolder}/predicted_value_scatterplot.png"
-        hexbinfile = f"{config.outfolder}/predicted_value_hexbinplot.png"
+        scatterfile = f"{config.outfolder}/predicted_value_scatterplot_by_{output_label}.png"
+        hexbinfile = f"{config.outfolder}/predicted_value_hexbinplot_by_{output_label}.png"
 
         scatterplot(
             y_pred,

@@ -6,6 +6,11 @@ FEAT_NAME_SYNONYMS = {
     'Sidechain Location' : 'Sidechain location'
 }
 
+# Feature table columns that are no features: StructMAn's full interaction description of a position is a category per
+# combination of interactions (about 15,000 in the Goldstandard), most of them unseen in other datasets, so a model
+# learns it like a position id. Its content is in simple_class and the interaction profile features.
+EXCLUDED_FEATURES = ('structural_classification',)
+
 n_of_unifref_splits = 240
 
 refseq_datasets = ['ref50','ref90']
