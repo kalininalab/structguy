@@ -724,7 +724,9 @@ def clean_msa(msa_page, overwrite = False):
 
     return ''.join(outlines)
 
-def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1):
+def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1, timeout = None):
+    # timeout (s) for the whole chunk: JET can loop forever on degenerate alignments (a few distinct short
+    # sequences). The container is killed then and the alignments of the chunk have no GEMME predictions.
     lines = []
     for msa_path in chunk:
         if clean:
@@ -757,18 +759,24 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
     f = Path(f'{msa_folder_path}/call_gemme_inside_container_{proc_id}.sh')
     f.chmod(f.stat().st_mode | stat.S_IEXEC)
 
+    container_name = f'structguy_gemme_{proc_id}_{os.getpid()}'
     cmds = ' '.join([
-        "docker", "run", "--rm", "--mount", "type=bind,source=$PWD,target=/project",
+        "docker", "run", "--rm", "--name", container_name, "--mount", "type=bind,source=$PWD,target=/project",
         "elodielaine/gemme:gemme",
         "bash", f"./call_gemme_inside_container_{proc_id}.sh", "exit"
         ])
 
     p = subprocess.Popen(cmds, shell=True, cwd=msa_folder_path)
-    p.wait()
+    try:
+        p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f'GEMME did not finish within {timeout} s, killed: {chunk}')
+        subprocess.run(['docker', 'kill', container_name], capture_output=True)
+        p.wait()
 
 @ray.remote
-def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope):
-    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope)
+def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope, timeout = None):
+    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope, timeout = timeout)
     
 
 def calc_gemme_feats(config, samples, prot_id_back_map):
@@ -792,7 +800,7 @@ def calc_gemme_feats(config, samples, prot_id_back_map):
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1, getattr(config, 'gemme_timeout', None)))
 
     ray.get(process_ids)        
 
@@ -1030,7 +1038,7 @@ def submit_psic_and_gemme_jobs(config, psic_jobs: list[tuple[str, str]], gemme_j
             refs.append(para_psic.remote([job], config_store))
         else:
             # The id names the GEMME script in the msa folder, unique over all jobs that run at the same time
-            refs.append(para_gemme.remote([job], config.msa_folder_path, f'{tag}_{job_nr}', config.overwrite, False, 2))
+            refs.append(para_gemme.remote([job], config.msa_folder_path, f'{tag}_{job_nr}', config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
     return refs
 
 
@@ -1704,7 +1712,7 @@ def featurize(msa_lists: list[tuple[str, str, str, str]], samples: SampleSpace, 
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
 
     #call_gemme(chunk, config.msa_folder_path, 0, None, clean=False, scope=2)
 

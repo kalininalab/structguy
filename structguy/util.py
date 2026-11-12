@@ -215,11 +215,17 @@ class Config:
         # positions of path_interacting_positions_table. s0 turns interaction strengths into pair weights s / (s + s0).
         # Fits get sdca_num_threads threads, the largest ones up to sdca_max_threads. The contact graphs leave out the
         # interactions weaker than sdca_min_strength.
+        # The solver scales up to about 64 threads (Nov 2026, 8000 rows of StoA hop3: 452 s with 8, 188 s with 64,
+        # 224 s with 120 threads; deeper alignments scale better, the L-BFGS steps over all couplings are serial).
+        # With 8 at most, the largest fit (21 % of the work of goldstandard_v5_2_df, full StoA hop3) took 3.6 h on
+        # pluto, hours after all others; with 64 threads 1.2 h.
         self.sdca_features = True
         self.sdca_strength_s0 = 10.0
         self.sdca_min_strength = 10.0
         self.sdca_num_threads = 2
-        self.sdca_max_threads = 8
+        self.sdca_max_threads = 64
+        # Seconds after which a GEMME run is killed (None: no limit); the largest alignments take well below an hour
+        self.gemme_timeout = 7200
 
         self.mmseqs_search_db_ref50 = ""
         self.mmseqs_search_db_ref90 = ""
@@ -838,6 +844,9 @@ class Config:
 
             elif opt == 'sdca_min_strength':
                 self.sdca_min_strength = float(arg)
+
+            elif opt == 'gemme_timeout':
+                self.gemme_timeout = None if arg == 'None' else float(arg)
 
             elif opt == 'Path_to_sequences_file':
                 self.path_to_sequence_fasta = arg

@@ -428,7 +428,7 @@ def register_features(file_path, header_words, non_feature_cols, samples):
         if pos in non_feature_cols:
             continue
         feat_name = consts.FEAT_NAME_SYNONYMS.get(feat_name, feat_name)
-        if feat_name in consts.EXCLUDED_FEATURES:
+        if consts.is_excluded_feature(feat_name):
             continue
         if feat_name not in samples.features:
             feat_cat_pos, _ = categorize_feat_by_name(feat_name)
@@ -451,7 +451,7 @@ def build_column_plan(header_words, non_feature_cols, features, ablation_structu
         if pos in non_feature_cols:
             continue
         feat_name = consts.FEAT_NAME_SYNONYMS.get(feat_name, feat_name)
-        if feat_name == "Classification confidence" or feat_name in consts.EXCLUDED_FEATURES:
+        if feat_name == "Classification confidence" or consts.is_excluded_feature(feat_name):
             continue
         feat_cat = features[feat_name].group
         if ablation_structural_feature_filter and feat_cat != 'evolutionary' and feat_cat != 'amino acid properties':

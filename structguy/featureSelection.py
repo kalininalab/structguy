@@ -11,7 +11,7 @@ from scipy import stats
 from structguy import reguFeatureSelectionRegressor as reguFSreg
 from structguy import reguFeatureSelectionClassificator as reguFSclf
 from structguy import featureAnalysis, trainForest
-from structguy.consts import EXCLUDED_FEATURES
+from structguy.consts import is_excluded_feature
 from structguy.sampleSpace import splitDataSet
 from structguy.support_classes import CrossValidationSlice
 from structman.base_utils.base_utils import pack, unpack, add_to_times
@@ -691,9 +691,9 @@ def filterLocalFeatures(
 
 
 def left_out_features(config: Config, feature_names) -> list[str]:
-    """The features a model is trained without: consts.EXCLUDED_FEATURES, as processed dumps written before a feature
-    was excluded still have its column."""
-    return [feat_name for feat_name in feature_names if feat_name in EXCLUDED_FEATURES]
+    """The features a model is trained without: consts.EXCLUDED_FEATURES and their interacting position copies, as
+    processed dumps written before a feature was excluded still have its column."""
+    return [feat_name for feat_name in feature_names if is_excluded_feature(feat_name)]
 
 
 def filterCorrelatedFeats(

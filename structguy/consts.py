@@ -1,3 +1,5 @@
+import re
+
 FEAT_NAME_SYNONYMS = {
     'WT Amino Acid' : 'Wildtype AA',
     'Mut Amino Acid': 'Mutant AA',
@@ -10,6 +12,17 @@ FEAT_NAME_SYNONYMS = {
 # combination of interactions (about 15,000 in the Goldstandard), most of them unseen in other datasets, so a model
 # learns it like a position id. Its content is in simple_class and the interaction profile features.
 EXCLUDED_FEATURES = ('structural_classification',)
+# Also the copies of an interacting position ('IP<k> <feature>') and the one-hot columns ('oh_[IP<k> ]<feature>...')
+_EXCLUDED_FEATURE_PREFIX = re.compile(r'^(oh_)?(IP\d+ )?')
+
+
+def is_excluded_feature(feat_name):
+    match = _EXCLUDED_FEATURE_PREFIX.match(feat_name)
+    base = feat_name[match.end():]
+    if match.group(1):
+        return base.startswith(EXCLUDED_FEATURES)
+    return base in EXCLUDED_FEATURES
+
 
 n_of_unifref_splits = 240
 
