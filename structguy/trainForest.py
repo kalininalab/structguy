@@ -1050,6 +1050,24 @@ def double_booster_remote(packed_slice_slice, store, proc_id: str, sub_share: fl
 
     return double_booster(packed_slice_slice, proc_id, sub_share, config, filtered_features, cv_slice, skip_scoring, score_train, raw_feature_matrix_store_id, retain_model, repeat_index, subslice_index)
 
+def active_sub_slices(config, cv_slice):
+    """The inner splits of a CV fold that get a model: all of them, or the first one during an HPO with --hpo_single_model.
+
+    Always the same split, so the candidates of an HPO stay comparable. It still holds out proteins, which early
+    stopping and the feature impacts of the double booster need.
+    """
+    if getattr(config, 'use_one_sub_slice', False):
+        return cv_slice.slice_slices[:1]
+    return cv_slice.slice_slices
+
+
+def log_booster_rounds(config, booster, proc_id, label):
+    """Logs how many rounds a booster trained: together with the log timestamps it gives the time per round."""
+    if booster is None or config.verbosity < 2:
+        return
+    config.logger.info(f'Booster rounds in {proc_id} ({label}): {booster.num_boosted_rounds()} trained, best iteration {booster.attr("best_iteration")}')
+
+
 def select_impact_removals(config, acc_feat_impacts, impact_metric):
     """The features the SHAP impact filter removes from a sub slice, and a description for the log.
 
@@ -1073,9 +1091,11 @@ def select_impact_removals(config, acc_feat_impacts, impact_metric):
         z_of = {name: z for name, _, z in acc_feat_impacts}
         n_harmful = sum(z_of[name] > 0 for name in impact_hits)
         n_unused = sum(z_of[name] == 0 for name in impact_hits)
+        n_never_used = sum(z == 0 for z in z_of.values())
         filter_description = (
             f'z > feat_impact_z={theta:+.2f}: {n_harmful} harmful, {n_unused} unused, '
-            f'{len(impact_hits) - n_harmful - n_unused} helpful but uncertain; at least {min_keep} kept'
+            f'{len(impact_hits) - n_harmful - n_unused} helpful but uncertain; at least {min_keep} kept; '
+            f'{n_never_used} of {len(z_of)} features never used by the first booster'
         )
     return impact_hits, filter_description
 
@@ -1154,6 +1174,7 @@ def double_booster(packed_slice_slice, proc_id, sub_share, config, filtered_feat
 
 
     booster = xgb_train_wrapper(config, dtrain, dtest_feature_matrix, seed=seed_first)
+    log_booster_rounds(config, booster, proc_id, 'first booster')
     # The proteins of the held-out samples, in the order of test_data_refs, for the protein-wise feature impacts
     test_prot_vec = getattr(dtest_feature_matrix, 'encoded_prot_vec', None)
     if test_prot_vec is not None:
@@ -1271,6 +1292,7 @@ def double_booster(packed_slice_slice, proc_id, sub_share, config, filtered_feat
             util.dump_ray_logs_snapshot(f'{config.outfolder}/ray_dump_snapshot_1.log')
 
     booster_2: xgb.Booster = xgb_train_wrapper(config, dtrain, dtest_feature_matrix, second_round=True, seed=seed_second)
+    log_booster_rounds(config, booster_2, proc_id, 'second booster')
     ta = add_to_times(times, ta) #11
 
     if config.verbosity >= 3:
@@ -1605,11 +1627,11 @@ def trainRegressionForest(
             # its share of the GPUs (sub_gpu_share) times the models per GPU. One at a time left
             # half of the cards idle with 8 GPUs and 4 folds.
             # With queued HPO candidates every sub-slice is submitted at once instead: the GPU
-            # resources already limit how many train, and ray grants tasks of the same shape in the
-            # order they were submitted. So this candidate's sub-slices run before those of the
-            # candidate queued behind it, which only fills the GPUs this one leaves idle. Held back
-            # here, the last sub-slices would queue behind the next candidate's.
-            n_sub_slices = len(cv_slice.slice_slices)
+            # resources already limit how many train. Ray does not grant them in submission order
+            # across candidates: on the 2026-11-06 run the sub-slices of two candidates interleaved,
+            # and the last two of a nearly finished candidate waited 19.5 h behind a slow one that
+            # was submitted later. On a single GPU use hpo_queued_candidates = 0.
+            n_sub_slices = len(active_sub_slices(config, cv_slice))
             if config.slice_by_slice and not getattr(config, 'hpo_queued_candidates', 0):
                 max_in_flight = min(n_sub_slices, max(1, math.ceil(sub_gpu_share * models_per_gpu)))
             else:
@@ -1703,7 +1725,7 @@ def trainRegressionForest(
             # the features their model was trained on. The remote branch above avoids this
             # by giving every worker its own unpacked copy; do the same here.
             packed_cv_slice = pack(cv_slice)
-            for nested_proc_id, packed_slice_slice in enumerate(cv_slice.slice_slices):
+            for nested_proc_id, packed_slice_slice in enumerate(active_sub_slices(config, cv_slice)):
                 cv_slice_copy = unpack(packed_cv_slice)
                 res = double_booster(packed_slice_slice, f'{proc_id}_{nested_proc_id}', 1.0, config, feats_to_filter, cv_slice_copy, skip_scoring, score_train, raw_feature_matrix_store_id, remote, repeat_index, nested_proc_id)
 

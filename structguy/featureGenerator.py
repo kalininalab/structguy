@@ -208,6 +208,9 @@ def createTrainingSet(
             with log_timing(config, 'createTrainingSet: combination features'):
                 samples.add_combination_features(all_combination_names, config)
 
+        if not for_prediction:
+            filter_local_features_beyond_max(samples, config)
+
         #samples.oneHotifyAll(config)
 
         if external_impute is None:
@@ -263,6 +266,27 @@ def createTrainingSet(
     if not stop_matrix_transformation:
         transform_and_calc_feat_corr(samples, config, calc_corr=not for_prediction)
     return samples
+
+
+def filter_local_features_beyond_max(samples: SampleSpace, config: Config):
+    # The HPO searches local_features_N only up to hpo_local_features_max, the features of the interacting positions
+    # beyond it (IP<k> with k > max) never enter the processed features
+    local_features_max = int(getattr(config, "hpo_local_features_max", 3))
+    if local_features_max <= 0:
+        return
+    # Imported here: featureSelection imports featureAnalysis, which imports this module
+    from structguy.featureSelection import _interacting_position_rank
+    feats_to_filter = []
+    for feat_name in samples.feature_names:
+        rank = _interacting_position_rank(feat_name)
+        if rank is not None and rank > local_features_max:
+            feats_to_filter.append(feat_name)
+    if not feats_to_filter:
+        return
+    samples.removeFeatures(feats_to_filter)
+    config.logger.info(f'Removed {len(feats_to_filter)} features of interacting positions beyond hpo_local_features_max={local_features_max}, {len(samples.feature_names)} features left')
+    if config.local_features_N > local_features_max:
+        config.logger.warning(f'local_features_N={config.local_features_N} exceeds hpo_local_features_max={local_features_max}, the features beyond it were removed')
 
 
 def write_processed_tsv(samples: SampleSpace, config: Config):

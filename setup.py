@@ -45,6 +45,8 @@ setup(
         "shap>=0.48.0",
         "supertree==0.5.5",
         "matplotlib==3.10.6",
+        # Sparse plmDCA of the StructureDCA features (builds a C++ extension)
+        "structuredca>=1.1.1",
         #'cupy-cuda12x>=12',
         'rmm-cu12>=25.12.0'
     ],

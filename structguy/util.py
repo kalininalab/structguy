@@ -106,6 +106,19 @@ class Config:
         # process for this long, ends the subspace. Lower limits: both grow with the measured candidate durations.
         self.hpo_result_timeout_h = 10.0
         self.hpo_subspace_timeout_h = 20.0
+        # Wall time limit of a single HPO candidate in hours, counted from its dispatch (queue time included). Lower
+        # limit: it grows to 6 x the median candidate duration. A candidate over it is cancelled and enters the
+        # gaussian process as a failed evaluation, the search goes on. 0: no limit
+        self.hpo_candidate_timeout_h = 8.0
+        # Values of local_features_N measured once before the first round, in ascending order with everything else
+        # at the incumbent (e.g. 0,1,2,3,5,8). Empty: no sweep
+        self.hpo_local_features_grid = []
+        # Score gain over the best smaller N that the sweep demands before it adopts a larger N
+        self.hpo_local_features_min_gain = 0.002
+        # Folds (the first ones) on which the sweep screens every N before the full cross validation. 0: no screen
+        self.hpo_local_features_screen_folds = 1
+        # Upper limit of local_features_N in the HPO. 0: the parameter is not searched
+        self.hpo_local_features_max = 3
         # HPO candidates evaluated beyond those that fill the GPU slots; they wait in ray's queue and take
         # the GPUs the running candidates leave idle in their last sub-slices. 0: one candidate at a time
         self.hpo_queued_candidates = 1
@@ -198,6 +211,21 @@ class Config:
         self.msa_dbs = ['gpw_distant', 'gpw_close']
         #self.gpw_dbs = ['ref50', 'ref90']
         self.gpw_dbs = []
+        # StructureDCA-like features of the stacked alignments (structure_dca.py), with couplings between the
+        # positions of path_interacting_positions_table. s0 turns interaction strengths into pair weights s / (s + s0).
+        # Fits get sdca_num_threads threads, the largest ones up to sdca_max_threads. The contact graphs leave out the
+        # interactions weaker than sdca_min_strength.
+        # The solver scales up to about 64 threads (Nov 2026, 8000 rows of StoA hop3: 452 s with 8, 188 s with 64,
+        # 224 s with 120 threads; deeper alignments scale better, the L-BFGS steps over all couplings are serial).
+        # With 8 at most, the largest fit (21 % of the work of goldstandard_v5_2_df, full StoA hop3) took 3.6 h on
+        # pluto, hours after all others; with 64 threads 1.2 h.
+        self.sdca_features = True
+        self.sdca_strength_s0 = 10.0
+        self.sdca_min_strength = 10.0
+        self.sdca_num_threads = 2
+        self.sdca_max_threads = 64
+        # Seconds after which a GEMME run is killed (None: no limit); the largest alignments take well below an hour
+        self.gemme_timeout = 7200
 
         self.mmseqs_search_db_ref50 = ""
         self.mmseqs_search_db_ref90 = ""
@@ -255,8 +283,14 @@ class Config:
         self.hpo_do_forest_param = True
         self.hpo_do_sample_weighting = True
         # Start the HPO from the best of n random hyperparameter sets instead of the given ones
+        # --hpo_single_model: the HPO trains one model per CV fold instead of one per inner split
+        self.hpo_single_model = False
+        # True while that applies, set around the HPO in learn.py
+        self.use_one_sub_slice = False
         self.hpo_random_start = False
         self.hpo_random_start_rounds = 20
+        # --legacy_corr_filter: the correlation filter before the best-first rewrite, for comparisons
+        self.legacy_corr_filter = False
 
         self.hp_outputFile = "hyperparameters.conf"
 
@@ -612,6 +646,24 @@ class Config:
             elif opt == 'hpo_noise_gate':
                 self.hpo_noise_gate = float(arg)
 
+            elif opt == 'hpo_candidate_timeout_h':
+                self.hpo_candidate_timeout_h = float(arg)
+
+            elif opt == 'hpo_queued_candidates':
+                self.hpo_queued_candidates = int(arg)
+
+            elif opt == 'hpo_local_features_grid':
+                self.hpo_local_features_grid = [int(value) for value in arg.split(',') if value.strip()]
+
+            elif opt == 'hpo_local_features_min_gain':
+                self.hpo_local_features_min_gain = float(arg)
+
+            elif opt == 'hpo_local_features_screen_folds':
+                self.hpo_local_features_screen_folds = int(arg)
+
+            elif opt == 'hpo_local_features_max':
+                self.hpo_local_features_max = int(arg)
+
             elif opt == 'hpo_explore_prob':
                 self.hpo_explore_prob = float(arg)
 
@@ -774,6 +826,27 @@ class Config:
 
             elif opt == 'Path_to_structman_alignments_folder':
                 self.path_to_structman_alignments = arg
+
+            elif opt == 'sdca_features':
+                if arg == 'True':
+                    self.sdca_features = True
+                elif arg == 'False':
+                    self.sdca_features = False
+
+            elif opt == 'sdca_strength_s0':
+                self.sdca_strength_s0 = float(arg)
+
+            elif opt == 'sdca_num_threads':
+                self.sdca_num_threads = int(arg)
+
+            elif opt == 'sdca_max_threads':
+                self.sdca_max_threads = int(arg)
+
+            elif opt == 'sdca_min_strength':
+                self.sdca_min_strength = float(arg)
+
+            elif opt == 'gemme_timeout':
+                self.gemme_timeout = None if arg == 'None' else float(arg)
 
             elif opt == 'Path_to_sequences_file':
                 self.path_to_sequence_fasta = arg

@@ -63,8 +63,9 @@ def parse_arguments(argument_start = 2, manual_args = None):
                 'no_evo',
                 'cuda_async_pool',
                 'random_start', # Start the HPO with random hyperparameter rounds instead of the given/default ones
+                'hpo_single_model', # The HPO trains one model per CV fold instead of one per inner split; the final evaluation is not affected
                 'log_interactions', # SHAP interaction values of the first boosters, ranked in feature_interactions_ranked.tsv
-                'variants=', # variant_features: file with one sequence per line, substitution variants of a protein
+                'legacy_corr_filter', # The correlation filter before the best-first rewrite, for comparisons                'variants=', # variant_features: file with one sequence per line, substitution variants of a protein
                 'variant_protein=', # variant_features: id of that protein, by default the one with the most identical sequence
             ]
             opts, args = getopt.getopt(argv, "i:n:m:d", long_paras)
@@ -119,6 +120,8 @@ def parse_arguments(argument_start = 2, manual_args = None):
     no_evo = False
     cuda_async_pool = False
     random_start = False
+    hpo_single_model = False
+    legacy_corr_filter = False
     log_interactions = False
     path_to_variants_file = None
     variant_protein = None
@@ -243,6 +246,12 @@ def parse_arguments(argument_start = 2, manual_args = None):
         if opt == '--random_start':
             random_start = True
 
+        if opt == '--hpo_single_model':
+            hpo_single_model = True
+
+        if opt == '--legacy_corr_filter':
+            legacy_corr_filter = True
+
         if opt == '--log_interactions':
             log_interactions = True
 
@@ -298,6 +307,8 @@ def parse_arguments(argument_start = 2, manual_args = None):
     config.use_external_memory_qdm = use_external_memory_qdm
     config.setup_cuda_mem = cuda_async_pool
     config.hpo_random_start = random_start
+    config.hpo_single_model = hpo_single_model
+    config.legacy_corr_filter = legacy_corr_filter
 
     if repeat is not None:
         config.repeat_training = repeat

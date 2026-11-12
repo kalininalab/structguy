@@ -17,7 +17,7 @@ import numpy as np
 from pathlib import Path
 from ray.util.queue import Queue
 
-from structguy import msa, consts, util
+from structguy import msa, consts, util, structure_dca
 from structguy.msa import computeMSA, calcGPW
 from structguy.sequence_util import parseFromFasta, parseFasta, check_psic_file
 from structman.base_utils.base_utils import pack, unpack
@@ -63,6 +63,12 @@ def initFeatures(config, samples):
         samples.addFeature(f"gemme_evolCombi {feature_name_tag} {db_name}", "real", group="evolutionary")
 
         samples.addFeature(f"MSA depth {feature_name_tag} {db_name}", "integer", group="evolutionary")
+
+    # getattr: configs pickled with models from before the StructureDCA features
+    if getattr(config, 'sdca_features', False) and getattr(config, 'path_interacting_positions_table', None) is not None:
+        for db_name in config.msa_dbs:
+            for feat_name, mutation_specific in structure_dca.feature_names(db_name):
+                samples.addFeature(feat_name, "real", group="evolutionary", mutation_specific=mutation_specific)
 
     samples.addFeature("Sequence Position Number", "integer", group="amino acid properties")
     samples.addFeature("Relative Sequence Position", "real", group="amino acid properties")
@@ -718,7 +724,9 @@ def clean_msa(msa_page, overwrite = False):
 
     return ''.join(outlines)
 
-def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1):
+def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1, timeout = None):
+    # timeout (s) for the whole chunk: JET can loop forever on degenerate alignments (a few distinct short
+    # sequences). The container is killed then and the alignments of the chunk have no GEMME predictions.
     lines = []
     for msa_path in chunk:
         if clean:
@@ -751,18 +759,24 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
     f = Path(f'{msa_folder_path}/call_gemme_inside_container_{proc_id}.sh')
     f.chmod(f.stat().st_mode | stat.S_IEXEC)
 
+    container_name = f'structguy_gemme_{proc_id}_{os.getpid()}'
     cmds = ' '.join([
-        "docker", "run", "--rm", "--mount", "type=bind,source=$PWD,target=/project",
+        "docker", "run", "--rm", "--name", container_name, "--mount", "type=bind,source=$PWD,target=/project",
         "elodielaine/gemme:gemme",
         "bash", f"./call_gemme_inside_container_{proc_id}.sh", "exit"
         ])
 
     p = subprocess.Popen(cmds, shell=True, cwd=msa_folder_path)
-    p.wait()
+    try:
+        p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        print(f'GEMME did not finish within {timeout} s, killed: {chunk}')
+        subprocess.run(['docker', 'kill', container_name], capture_output=True)
+        p.wait()
 
 @ray.remote
-def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope):
-    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope)
+def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope, timeout = None):
+    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope, timeout = timeout)
     
 
 def calc_gemme_feats(config, samples, prot_id_back_map):
@@ -786,7 +800,7 @@ def calc_gemme_feats(config, samples, prot_id_back_map):
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1, getattr(config, 'gemme_timeout', None)))
 
     ray.get(process_ids)        
 
@@ -1024,7 +1038,7 @@ def submit_psic_and_gemme_jobs(config, psic_jobs: list[tuple[str, str]], gemme_j
             refs.append(para_psic.remote([job], config_store))
         else:
             # The id names the GEMME script in the msa folder, unique over all jobs that run at the same time
-            refs.append(para_gemme.remote([job], config.msa_folder_path, f'{tag}_{job_nr}', config.overwrite, False, 2))
+            refs.append(para_gemme.remote([job], config.msa_folder_path, f'{tag}_{job_nr}', config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
     return refs
 
 
@@ -1698,7 +1712,7 @@ def featurize(msa_lists: list[tuple[str, str, str, str]], samples: SampleSpace, 
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
 
     #call_gemme(chunk, config.msa_folder_path, 0, None, clean=False, scope=2)
 
@@ -1999,6 +2013,11 @@ def getSequenceFeatures(config, samples, n_of_processes=6, update_mode=False):
             prot_mut_map[u_ac] = []
         prot_mut_map[u_ac].append(aac)
 
+    # After the GEMME jobs: call_gemme rewrites the alignments it cleans
+    def msa_file(prot_id, seq_list_id):
+        return f'{config.msa_folder_path}/{clean_prot_id(prot_id)}/{seq_list_id}/{clean_prot_id(prot_id)}_{seq_list_id}.fasta'
+    sdca_refs = structure_dca.submit_sdca_jobs(config, samples, prot_mut_map, msa_file)
+
     for u_ac in prot_mut_map:
         aacs = prot_mut_map[u_ac]
 
@@ -2066,6 +2085,16 @@ def getSequenceFeatures(config, samples, n_of_processes=6, update_mode=False):
                         feature_values[feat_name] = ([], [])
                     feature_values[feat_name][0].append((prot_id, aac))
                     feature_values[feat_name][1].append(value)
+
+    with util.log_timing(config, f'getSequenceFeatures: {len(sdca_refs)} StructureDCA jobs'):
+        sdca_results = ray.get(sdca_refs)
+    for prot_id, sdca_features in sdca_results:
+        for aac, values in sdca_features.items():
+            for value, feat_name in values:
+                if feat_name not in feature_values:
+                    feature_values[feat_name] = ([], [])
+                feature_values[feat_name][0].append((prot_id, aac))
+                feature_values[feat_name][1].append(value)
 
     # Column-wise, as value-wise insertion into the feature matrix is slow. The order per feature is kept,
     # so a later value of a sample wins, as with addValue.

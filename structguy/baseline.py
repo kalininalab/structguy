@@ -14,7 +14,7 @@ from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 from structman.base_utils.base_utils import pack, unpack
 from structguy import featureGenerator, sampleSpace
-from structguy.featureSelection import filterCorrelatedFeats
+from structguy.featureSelection import filterCorrelatedFeats, left_out_features
 from structguy.measurements import base_protein_id
 from structguy.util import Config, calc_protein_wise_corr
 
@@ -149,7 +149,8 @@ def build_lasso(config: Config):
     config.logger.info(f"Time for loading dataset: {t1 - t0}")
 
     samples.ensure_feat_corr_matrix(config)
-    feats_to_filter = set(filterCorrelatedFeats(config, samples.feat_corr_matrix, samples.feature_names, custom_tresh=0.97))
+    left_out_feats = left_out_features(config, samples.feat_pos_dict)
+    feats_to_filter = set(filterCorrelatedFeats(config, samples.feat_corr_matrix, samples.feature_names, custom_tresh=0.97, excluded=left_out_feats))
     samples.transform_matrix_dict(exclude_feats=feats_to_filter)
 
     feature_names = list(samples.feat_pos_dict.keys())

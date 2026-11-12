@@ -429,6 +429,21 @@ class SampleSpace(Slotted_obj):
         del self.features[feat_name]
         self.feature_names.remove(feat_name)
 
+    def removeFeatures(self, feat_names):
+        """Removes the features with their columns of the feature matrix (or their entries of feature_matrix_dict)."""
+        feat_names = set(feat_names) & set(self.features)
+        if not feat_names:
+            return
+        for feat_name in feat_names:
+            del self.features[feat_name]
+        self.feature_names = [feat_name for feat_name in self.feature_names if feat_name not in feat_names]
+        if self.feature_matrix_dict is not None:
+            for sample_dict in self.feature_matrix_dict.values():
+                for feat_name in feat_names:
+                    sample_dict.pop(feat_name, None)
+        else:
+            self.transform_matrix_dict(exclude_feats=feat_names)
+
 
     def print_feat_types(self, config):
         for featname in self.features:
@@ -955,7 +970,23 @@ class SampleSpace(Slotted_obj):
                 prot_wise_feature_coverage[prot_id][feat_name][2] += 1
                 prot_wise_feature_coverage['total'][feat_name][2] += 1
             
+        # Features dropped from the matrix (e.g. by the initial correlation filter) still appear in
+        # self.features but have no column, so their counts are all 0; that is not low coverage.
+        if self.feat_pos_dict is None:
+            not_in_matrix = set()
+        else:
+            not_in_matrix = {feat_name for feat_name in prot_wise_feature_coverage['total'] if feat_name not in self.feat_pos_dict}
+        if len(not_in_matrix) > 0:
+            config.logger.info(
+                f'Feature coverage: {len(not_in_matrix)} features are not in the feature matrix (e.g. removed by the correlation filter) '
+                f'and are skipped in the low coverage / high zero checks; their coverage columns in {outfile} read 0'
+            )
+            if config.verbosity >= 4:
+                config.logger.info(f'Features not in the feature matrix: {sorted(not_in_matrix)}')
+
         for feat_name in prot_wise_feature_coverage['total']:
+            if feat_name in not_in_matrix:
+                continue
             n_non_nulls, n_zeros, total_n = prot_wise_feature_coverage['total'][feat_name]
             cov = n_non_nulls/total_n
             zero_cov = n_zeros/total_n
@@ -1248,6 +1279,13 @@ class SampleSpace(Slotted_obj):
         return self.test_feature_matrix,self.test_targets,self.train_feature_matrix,self.train_targets
 
     def get_test_data_for_feature_list(self, extern_feature_list: list[str], config, extern_features: dict[str, Feature]):
+        """The feature matrix of the model's features (extern_feature_list), with the categorical features re-encoded
+        to the codes of the model (extern_features).
+
+        A category the model has not seen in training becomes a missing value, so the trees take their default
+        direction for it: a new code beyond the trained ones sends it down arbitrary branches. extern_features is not
+        changed.
+        """
         test_feature_matrix, feat_id_vec, feat_id_dict = self.get_feat_matrix_from_feat_names(extern_feature_list, config, get_feat_id_dict=True)
         test_targets = []
         sample_id_list = []
@@ -1257,27 +1295,27 @@ class SampleSpace(Slotted_obj):
 
         cat_vec = []
         for feat_name in extern_feature_list:
-            if extern_features[feat_name].category_map is None:
-                extern_features[feat_name].category_map = {}
-                extern_features[feat_name].category_counter = 0
-                extern_features[feat_name].category_backmap = {}
-            if self.features[feat_name].f_type == 'categorical':
-                cat_vec.append('c')
-                for sample_id, _ in enumerate(test_feature_matrix):
-                    feat_id = feat_id_dict[feat_name]
-                    old_encoded_value = test_feature_matrix[sample_id][feat_id]
-                    if old_encoded_value is None or old_encoded_value != old_encoded_value:
-                        decoded_value = None
-                    else:
-                        decoded_value = self.features[feat_name].category_backmap[int(old_encoded_value)]
-                    if decoded_value not in extern_features[feat_name].category_map:
-                        extern_features[feat_name].category_map[decoded_value] = extern_features[feat_name].category_counter
-                        extern_features[feat_name].category_backmap[extern_features[feat_name].category_counter] = decoded_value
-                        extern_features[feat_name].category_counter += 1
-                    new_encoded_value = extern_features[feat_name].category_map[decoded_value]
-                    test_feature_matrix[sample_id][feat_id] = new_encoded_value
-            else:
+            # A feature the table does not have any more (consts.EXCLUDED_FEATURES) is a column of missing values
+            feature = self.features.get(feat_name, extern_features[feat_name])
+            if feature.f_type != 'categorical':
                 cat_vec.append('q')
+                continue
+            cat_vec.append('c')
+            feat_id = feat_id_dict[feat_name]
+            codes = np.asarray(test_feature_matrix[:, feat_id], dtype=np.float64)
+            model_map = extern_features[feat_name].category_map or {}
+            new_codes = np.full(len(codes), np.nan)
+            n_unseen = 0
+            for code in np.unique(codes):
+                rows = np.isnan(codes) if np.isnan(code) else codes == code
+                decoded_value = None if np.isnan(code) else feature.category_backmap[int(code)]
+                if decoded_value in model_map:
+                    new_codes[rows] = model_map[decoded_value]
+                else:
+                    n_unseen += int(rows.sum())
+            test_feature_matrix[:, feat_id] = new_codes
+            if n_unseen > 0 and config.verbosity >= 1:
+                config.logger.info(f'{feat_name}: {n_unseen} of {len(codes)} samples have a category the model was not trained with, they are treated as missing')
 
         return test_feature_matrix, test_targets, sample_id_list, feat_id_vec, cat_vec
 

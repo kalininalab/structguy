@@ -8,7 +8,9 @@ wildtype structguy feature table, with the mutation specific columns recomputed:
 - the window and protein median dPSIC everywhere, as they depend on the positional medians of the whole sequence.
 
 Approximations: the structural features stay those of the wildtype structure, the variant is not part of the MSA
-and the GEMME scores of a substituted position are differences, gemme(V->a) = gemme(wt->a) - gemme(wt->V).
+and the GEMME and StructureDCA scores of a substituted position are differences, gemme(V->a) = gemme(wt->a) - gemme(wt->V)
+(for StructureDCA exact in the fields, the couplings keep the wildtype AAs at the other substituted positions; its
+log probabilities likewise, log P(V) = log P(wt) - dE(wt->V)).
 """
 import math
 import os
@@ -58,7 +60,23 @@ def computation_columns(header) -> set[str]:
             'MSA allel freq', 'PSIC wildtype AA', 'PSIC mutant AA', 'Positional median dPSIC',
         ))
         names.update(f'gemme_{gemme_type} {suffix}' for gemme_type in GEMME_TYPES)
+        names.update(sdca_columns(header, suffix))
     return names & set(header)
+
+
+def sdca_columns(columns, suffix) -> list[str]:
+    """The StructureDCA columns of an MSA tag, like 'SDCA hop1 rsa-mean MSA gpw_close'."""
+    return [name for name in columns if name.startswith('SDCA ') and name.endswith(f' {suffix}')]
+
+
+def sdca_difference_columns(columns, suffix) -> list[str]:
+    """The dE columns among sdca_columns, without the wildtype and mutant log probabilities."""
+    return [name for name in sdca_columns(columns, suffix) if ' wildtype AA ' not in name and ' mutant AA ' not in name]
+
+
+def sdca_aa_column(name, aa) -> str:
+    """The 'wildtype AA' or 'mutant AA' log probability column of the dE column name."""
+    return name.replace(' MSA ', f' {aa} MSA ', 1)
 
 
 def needed_columns(model_feature_names, header, logger) -> set[str]:
@@ -148,7 +166,7 @@ def load_wildtype_rows(path, header, prot_id, columns) -> dict[tuple[int, str], 
 
 
 def build_profiles(rows, wt_seq, suffixes) -> list[dict]:
-    """Per position: per MSA suffix the 20-AA profiles (rates, PSIC, GEMME), the allel frequency and the positional median dPSIC."""
+    """Per position: per MSA suffix the 20-AA profiles (rates, PSIC, GEMME, StructureDCA), the allel frequency and the positional median dPSIC."""
     profiles = []
     for pos, wt_aa in enumerate(wt_seq):
         pos_rows = {aa: rows[(pos, aa)] for aa in STANDARD_AAS if (pos, aa) in rows}
@@ -165,11 +183,17 @@ def build_profiles(rows, wt_seq, suffixes) -> list[dict]:
                 name = f'gemme_{gemme_type} {suffix}'
                 gemme[gemme_type] = {aa: to_float(row.get(name, NA_CELL)) for aa, row in pos_rows.items()}
                 gemme[gemme_type][wt_aa] = 0.0
+            sdca = {}
+            for name in sdca_difference_columns(any_row, suffix):
+                dE = {aa: to_float(row.get(name, NA_CELL)) for aa, row in pos_rows.items()}
+                dE[wt_aa] = 0.0
+                sdca[name] = {'dE': dE, 'wt_log_p': to_float(any_row.get(sdca_aa_column(name, 'wildtype AA'), NA_CELL))}
             pos_profile[suffix] = {
                 'rate': column('Wildtype AA rate', 'Mutant AA rate'),
                 'gl_rate': column('Wildtype AA rate gapless', 'Mutant AA rate gapless'),
                 'psic': column('PSIC wildtype AA', 'PSIC mutant AA'),
                 'gemme': gemme,
+                'sdca': sdca,
                 'allel_freq': to_float(any_row.get(f'MSA allel freq {suffix}', NA_CELL)),
                 'positional_median': to_float(any_row.get(f'Positional median dPSIC {suffix}', NA_CELL)),
             }
@@ -225,6 +249,11 @@ def substituted_values(pos_profile, suffixes, wt_aa, mut_aa) -> dict[str, object
         values[f'Positional median dPSIC {suffix}'] = positional_median_dpsic(psic, wt_aa)
         for gemme_type, gemme in profile['gemme'].items():
             values[f'gemme_{gemme_type} {suffix}'] = gemme[mut_aa] - gemme[wt_aa]
+        for name, sdca in profile['sdca'].items():
+            dE, wt_log_p = sdca['dE'], sdca['wt_log_p']
+            values[name] = dE[mut_aa] - dE[wt_aa]
+            values[sdca_aa_column(name, 'wildtype AA')] = wt_log_p - dE[wt_aa]
+            values[sdca_aa_column(name, 'mutant AA')] = wt_log_p - dE[mut_aa]
     return values
 
 
