@@ -347,6 +347,11 @@ def feature_generator_main():
     config, test_config = parse_arguments()
 
     if config.path_structural_feature_table is not None or config.overwrite:
+        # Ported from HEAD: structman disables ray's auto-init (RAY_ENABLE_AUTO_CONNECT=0), so start the cluster explicitly
+        logging_level = 0
+        if config.verbosity >= 4:
+            logging_level = 20
+        ray_utils.ray_init(config, overwrite_logging_level = logging_level)
         featureGenerator.expand_structural_feature_table(config)
 
 #@profile
