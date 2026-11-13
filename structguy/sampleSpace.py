@@ -604,7 +604,8 @@ class SampleSpace(Slotted_obj):
         bu_slotmask = self.deactivate_slot_mask()
         try:
             packed = pack(self)
-        except ValueError:
+        except (ValueError, TypeError):
+            # TypeError: structman's encoder calls np.save(fix_imports=...), which numpy >= 2.4 rejects for object arrays
             packed = pickle.dumps(self)
         with open(outfile, 'wb') as f:
             f.write(packed)
