@@ -62,5 +62,7 @@ feat_name_category_dict = {
     'ssa' : (7, 0),
     'intra_link' : (7, 0),
     'inter_link' : (7, 0),
-    'link_length': (7, 0)
+    'link_length': (7, 0),
+    'Degree': (3, 3),
+    'WeightSum': (3, 3)
 }

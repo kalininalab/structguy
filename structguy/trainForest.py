@@ -423,7 +423,8 @@ def booster_list_predict(
                 
                 full_pred_matrix = booster.predict(dslice, pred_contribs=True)
 
-                pred_vector = numpy.mean(full_pred_matrix, axis=1)
+                # Bug fix ported from d8c0a77: the prediction is the booster output, not the mean of the SHAP contributions
+                pred_vector = booster.predict(dslice)
                 STD_vector = numpy.std(full_pred_matrix[:, :-1], axis=1)
 
                 y_pred = numpy.concatenate((y_pred, pred_vector))

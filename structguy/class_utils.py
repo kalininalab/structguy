@@ -15,7 +15,7 @@ def get_feat_id_vec(
                 cat_vec.append('c')
             else:
                 cat_vec.append('q')
-    feat_id_vec: np.ndarray = np.array(feat_id_vec)
+    feat_id_vec: np.ndarray = np.array(feat_id_vec, dtype=np.int64)
     return feat_id_vec, cat_vec
 
 def get_feat_matrix_from_ids(

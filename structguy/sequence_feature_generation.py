@@ -240,7 +240,7 @@ def para_mmseqs(store, db, indeces, temp_fasta, n_threads):
             [
                 config.mmseqs_path,
                 "easy-search",
-                temp_fasta,
+                cp_temp_fasta,
                 mmseqs2_search_db,
                 temp_outfile,
                 temp_subfolder,
@@ -256,6 +256,10 @@ def para_mmseqs(store, db, indeces, temp_fasta, n_threads):
         )
         p.wait()
 
+        # Bug fixes ported from d8c0a77: use the per-process fasta copy, fail loudly, continue on empty results
+        if p.returncode != 0 or not os.path.isfile(temp_outfile):
+            raise RuntimeError(f'mmseqs easy-search failed for {mmseqs2_search_db} (return code {p.returncode})')
+
         config.logger.info(f'finished Para mmseqs2: {mmseqs2_search_db=}')
 
         f = open(temp_outfile, "r")
@@ -263,7 +267,7 @@ def para_mmseqs(store, db, indeces, temp_fasta, n_threads):
         f.close()
 
         if len(lines) == 0:
-            return
+            continue
 
         for line in lines:
             if line == "":

@@ -2,7 +2,7 @@ from structguy import dicts
 
 from structman.base_utils.base_utils import Slotted_obj
 
-possible_na_values = set(['-', 'None', 'inf'])
+possible_na_values = set(['-', 'None', 'inf', 'nan'])
 class Feature(Slotted_obj):
     __slots__ = ['name', 'f_type', 'group', 'default', 'mutation_specific', 'category_map', 'category_counter', 'category_backmap']
     def __init__(self, name = None, f_type = None,group=None,default_value=None,mutation_specific=False):

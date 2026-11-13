@@ -987,6 +987,9 @@ class Config:
                 setattr(self, parameter_name, round(value))
             elif str(target_type).count('float') > 0 and isinstance(value, float):
                 setattr(self, parameter_name, value)
+            elif target_type is float and isinstance(value, int) and not isinstance(value, bool):
+                # Bug fix ported from f0c3786
+                setattr(self, parameter_name, float(value))
             else:
                 raise TypeError(f"Value for {parameter_name} should be typed as a {target_type}, but given was: {value} ({type(value)})")
         else:
@@ -2193,6 +2196,14 @@ def loadModel(fn: str) -> tuple[list[tuple[xgb.Booster, list[str]]], list[str], 
         print("\n============\nLoaded model from {}\n============\n".format(fn))
     return model, feature_names, impute_map, config, feat_stats, features
 
+# Ported from d8c0a77 (StructMAn compatibility): interaction partners of StructMAn's profile columns.
+PROFILE_PARTNER_CATEGORIES = {
+    'neighbor': (1, 0), 'short': (1, 0), 'long': (1, 0),
+    'Protein': (5, 1), 'Homomer': (5, 1),
+    'Peptide': (8, 1), 'ligand': (8, 1), 'ion': (8, 1), 'metal': (8, 1), 'Sugar': (8, 1),
+    'DNA': (8, 1), 'RNA': (8, 1),
+}
+
 def categorize_feat_by_name(featname):
     if featname in feat_name_category_dict:
         return feat_name_category_dict[featname]
@@ -2203,27 +2214,13 @@ def categorize_feat_by_name(featname):
 
     if featname[:5] == 'gemme':
         return 0, None
-    if featname[1:3] == 'c ':
-        if featname[3:7] == 'long' or featname[3:8] == 'neigh' or featname[3:8] == 'short':
-            return 1, 0
-        if featname[3:10] == 'Protein':
-            return 5, 1
-        
-        if featname[3:10] == 'Homomer':
-            return 5, 1
-
-        if featname[3:10] == 'Peptide':
-            return 8, 1
-        if featname[3:9] == 'ligand':
-            return 8, 1
-        if featname[3:6] == 'ion':
-            return 8, 1
-        if featname[3:6] == 'DNA':
-            return 8, 1
-        if featname[3:6] == 'RNA':
-            return 8, 1
-        if featname[3:8] == 'metal':
-            return 8, 1
+    if featname[:3] == 'mc ' or featname[:3] == 'sc ':
+        # Ported from d8c0a77 (StructMAn compatibility): profile columns are '<side> <partner> <measure>'
+        # or '<side> <family> <partner> <measure>'; the partner is the right-most partner word.
+        tokens = featname.split()
+        for token in reversed(tokens[1:-1]):
+            if token in PROFILE_PARTNER_CATEGORIES:
+                return PROFILE_PARTNER_CATEGORIES[token]
 
     if featname[:4] == 'lig_' or featname[:4] == 'rna_':
         return 8, 1
