@@ -21,7 +21,7 @@ import xgboost as xgb
 
 from structguy.scripts import radarplot
 from structman.base_utils.base_utils import Errorlog, resolve_path, pack, unpack, deep_get_size_of, sizeof_fmt
-from structguy.consts import feat_name_category_dict, feature_categories, INTERACTING_POSITIONS_CATEGORY
+from structguy.consts import feat_name_category_dict, feature_categories, INTERACTING_POSITIONS_CATEGORY, MUTANT_MODEL_CATEGORY, MUTANT_MODEL_FEATURE_PREFIXES
 from structguy.base_classes import Feature
 
 # StructMAn's search modes (structman.base_utils.config_class.SEARCH_MODES), the suffix of its output names
@@ -2453,6 +2453,8 @@ def categorize_feat_by_name(featname):
         return feat_name_category_dict[featname]
     if _INTERACTING_POSITION_FEATURE.match(featname):
         return INTERACTING_POSITIONS_CATEGORY, 0
+    if featname.startswith(MUTANT_MODEL_FEATURE_PREFIXES):
+        return MUTANT_MODEL_CATEGORY, 0
     if featname.count('GPW ref') > 0:
         if featname.count('close') > 0:
             return 0, 0

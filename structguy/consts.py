@@ -45,8 +45,13 @@ feature_categories = [
     # The positional features of a position's ranked interacting positions ('IP<k> <feature>'
     # columns of StructMAn's expanded feature table, --local_features).
     'interacting positions',
+    # StructMAn's comparisons of a wildtype and a mutant structure (structman.lib.mutant_models):
+    # '<builder>: <term>' (FoldX ddG terms) and '<analyzer>: <column>' (rin_delta, SO3LR).
+    'mutant model',
 ]
 INTERACTING_POSITIONS_CATEGORY = feature_categories.index('interacting positions')
+MUTANT_MODEL_CATEGORY = feature_categories.index('mutant model')
+MUTANT_MODEL_FEATURE_PREFIXES = ('foldx: ', 'modeller: ', 'rin_delta: ', 'so3lr: ')
 
 structural_feature_sub_categories = [
     'Tertiary',
@@ -79,6 +84,8 @@ feat_name_category_dict = {
     'dna_dist' : (8, 1),
     'ion_dist' : (8, 1),
     'b_factor' : (9, 0),
+    # B-factor (pLDDT in AlphaFold models) of the mutated residue in the mutant model benchmark tables
+    'site b_factor' : (9, 0),
     'metal_dist' : (8, 1),
     'oh_simple_class_Protein interaction' : (5, 3),
     'Blosum62' : (4, 2),
