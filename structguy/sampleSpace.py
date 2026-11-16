@@ -1948,9 +1948,9 @@ class DataSAIL_cv(CrossValidation):
                 config, cv_slice, samples_store_id, samples=sampleSpace, dummy_call=True
             )
 
-            file_paths, prot_vec_path = put_data_to_tmp_storage(cv_slice, sampleSpace, config)
+            file_paths, prot_vec_path, weight_path = put_data_to_tmp_storage(cv_slice, sampleSpace, config)
 
-            file_path_dict[cv_counter] = file_paths, prot_vec_path
+            file_path_dict[cv_counter] = file_paths, prot_vec_path, weight_path
 
             slice_slices = []
 
@@ -2002,9 +2002,39 @@ class DataSAIL_cv(CrossValidation):
             config.logger.info(f'Time for init DataSAIL_cv Part 6: {t6-t5}')
 
 
+def load_sample_weight_map(config: Config) -> dict[str, float]:
+    """{protein id: weight} of config.sample_weight_file, read once per process ({} without a file)."""
+    if config.sample_weight_map is not None:
+        return config.sample_weight_map
+    path = config.sample_weight_file
+    weight_map: dict[str, float] = {}
+    if path:
+        with open(path) as f:
+            for line in f:
+                if not line.strip() or line[0] == '#':
+                    continue
+                words = line.rstrip('\n').split('\t')
+                weight_map[words[0]] = float(words[1])
+        config.logger.info(f'Sample weights: {len(weight_map)} proteins read from {path}')
+    config.sample_weight_map = weight_map
+    return weight_map
+
+
+def sample_weight_vector(config: Config, sample_ids) -> np.ndarray | None:
+    """The weights of those samples in their row order, or None when no weight file is configured.
+
+    The weight of a sample is the weight of its protein; a protein the file does not mention keeps 1.
+    """
+    weight_map = load_sample_weight_map(config)
+    if not weight_map:
+        return None
+    return np.array([weight_map.get(prot_id, 1.0) for prot_id, _ in sample_ids], dtype=np.float32)
+
+
 def put_data_to_tmp_storage(cv_slice: CrossValidationSlice, samples: SampleSpace, config: Config):
 
     feat_matrix = get_raw_feat_matrix_from_sample_ids(cv_slice.test_sample_ids, samples.sample_pos_dict, samples.raw_feature_matrix)
+    weight_vec = sample_weight_vector(config, cv_slice.test_sample_ids)
 
     file_paths: list[tuple[str, str]] = []
 
@@ -2026,6 +2056,8 @@ def put_data_to_tmp_storage(cv_slice: CrossValidationSlice, samples: SampleSpace
     #prot_vec_path = f'{dump_precursor}_prot_id_vec.npy'
     #prot_id_vec.dump(prot_vec_path)
     prot_vec_ref = ray.put(prot_id_vec)
+    # One weight per row, in the row order of the chunks below, so Iterator can cut it like the labels
+    weight_ref = ray.put(weight_vec) if weight_vec is not None else None
 
     for batch_nr in range(num_of_batches):
         batch = np.array(feat_matrix[batch_nr*batch_size:(batch_nr+1)*batch_size], dtype=np.float32)
@@ -2048,4 +2080,4 @@ def put_data_to_tmp_storage(cv_slice: CrossValidationSlice, samples: SampleSpace
         #file_paths.append((batch_path, y_batch_path))
         file_paths.append((batch_ref, y_batch_ref))
 
-    return file_paths, prot_vec_ref
+    return file_paths, prot_vec_ref, weight_ref

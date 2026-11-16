@@ -343,6 +343,14 @@ class Config:
         self.weighting = None#'subsample_distance'
         self.geometric_exponent = 2
 
+        # Per protein sample weights for the training loss, '<protein id>\t<weight>' per line, as
+        # xgboost's sample weights. A protein the file does not mention keeps weight 1. The policy
+        # (what is balanced, and how hard) lives in the file, not here, so two arms of an experiment
+        # are two files. Without a file nothing is weighted, which is what the training did before:
+        # the older weight vectors (calcSampleWeights, check_auto_weights) never reached xgboost.
+        self.sample_weight_file = None
+        self.sample_weight_map = None
+
         #HPO setup
         self.hyperOptimization='twoDim'
         self.cv_hpo = False
@@ -874,6 +882,9 @@ class Config:
 
             elif opt == 'msa_folder_path':
                 self.msa_folder_path = arg
+
+            elif opt == 'sample_weight_file':
+                self.sample_weight_file = arg
 
         if self.path_to_structman_alignments is None and self.path_structural_feature_table is not None:
             # StructMAn names the folder like the feature file: alignments_<search mode> next to
