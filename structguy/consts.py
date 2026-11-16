@@ -52,7 +52,7 @@ feature_categories = [
 ]
 INTERACTING_POSITIONS_CATEGORY = feature_categories.index('interacting positions')
 MUTANT_MODEL_CATEGORY = feature_categories.index('mutant model')
-MUTANT_MODEL_FEATURE_PREFIXES = ('foldx: ', 'modeller: ', 'rin_delta: ', 'so3lr: ', 'wildtype: ')
+MUTANT_MODEL_FEATURE_PREFIXES = ('foldx: ', 'modeller: ', 'mpnn: ', 'rin_delta: ', 'so3lr: ', 'wildtype: ')
 
 structural_feature_sub_categories = [
     'Tertiary',
