@@ -46,12 +46,13 @@ feature_categories = [
     # columns of StructMAn's expanded feature table, --local_features).
     'interacting positions',
     # StructMAn's comparisons of a wildtype and a mutant structure (structman.lib.mutant_models):
-    # '<builder>: <term>' (FoldX ddG terms) and '<analyzer>: <column>' (rin_delta, SO3LR).
+    # '<builder>: <term>' (FoldX ddG terms), '<analyzer>: <column>' (rin_delta, SO3LR) and
+    # 'wildtype: <property>' (how reliable the wildtype the comparison was made on is).
     'mutant model',
 ]
 INTERACTING_POSITIONS_CATEGORY = feature_categories.index('interacting positions')
 MUTANT_MODEL_CATEGORY = feature_categories.index('mutant model')
-MUTANT_MODEL_FEATURE_PREFIXES = ('foldx: ', 'modeller: ', 'rin_delta: ', 'so3lr: ')
+MUTANT_MODEL_FEATURE_PREFIXES = ('foldx: ', 'modeller: ', 'rin_delta: ', 'so3lr: ', 'wildtype: ')
 
 structural_feature_sub_categories = [
     'Tertiary',
