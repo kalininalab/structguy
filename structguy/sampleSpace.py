@@ -26,7 +26,8 @@ from structguy.prefiltering import detectBiasedFeaturesByMeanCorrelation
 from structguy.class_utils import get_feat_matrix_from_ids, get_feat_matrix, get_raw_feat_matrix_from_sample_ids
 from structguy.feature_correlation import compute_feature_correlations
 from structguy.feature_interactions import parse_combination_name, combine
-from structguy.measurements import base_protein_id
+from structguy.measurements import (DEFAULT_FUNCTION_TYPE, FUNCTION_TYPE_PROTEIN_SEPARATOR, base_protein_id,
+                                    function_type_of_protein_id, input_measurement_table_path)
 
 from structman.base_utils.base_utils import pack, unpack, Slotted_obj
 
@@ -1637,6 +1638,193 @@ class Given_split(CrossValidation):
 DATASAIL_GROUP_SIMILARITY = 0.9
 # Similarities for which the fold similarity log counts the proteins and pairs that reach them
 FOLD_SIMILARITY_LEVELS = (0.35, 0.5, 0.9)
+# The type aware split builds its folds from clusters of proteins connected by at least this similarity.
+# A cluster is never torn apart, so no pair reaching it can straddle two folds: that leakage guarantee is
+# structural here, not an objective the solver trades against balance.
+SPLIT_CLUSTER_SIMILARITY = 0.3
+# The greedy below optimises balance only and leaves the presence of every type in every fold to the
+# repair pass. Biasing the greedy towards empty cells as well was measurably worse on both goldstandard
+# sets (worst share over the unavoidable floor: factor 1.34 with such a bonus, 1.11 without, at zero empty
+# cells either way), because it pulls large clusters into folds they then overshoot.
+
+
+def protein_function_types(config) -> dict[str, str]:
+    """{protein: function type} from StructMAn's input measurement table, for the proteins measured
+    under exactly one type. Empty when the table is not next to the feature table.
+
+    This is needed because only a protein measured under SEVERAL types gets a
+    '<protein>|function_type=<type>' sample id: a single type protein keeps its plain id and carries
+    its type nowhere in the id, so reading the type off the id alone makes every single type protein
+    look like DEFAULT_FUNCTION_TYPE.
+    """
+    path = input_measurement_table_path(config)
+    if path is None:
+        return {}
+    types_of: dict[str, set[str]] = {}
+    try:
+        with open(path) as f:
+            header = f.readline().rstrip('\n').split('\t')
+            try:
+                protein_column = header.index('Primary Protein ID')
+                type_column = header.index('Function Type')
+            except ValueError:
+                return {}
+            for line in f:
+                words = line.rstrip('\n').split('\t')
+                if len(words) > max(protein_column, type_column):
+                    types_of.setdefault(words[protein_column], set()).add(words[type_column])
+    except OSError:
+        return {}
+    return {protein: next(iter(types)) for protein, types in types_of.items() if len(types) == 1}
+
+
+def type_sample_counts(sample_ids, config = None) -> dict[str, dict[str, int]]:
+    """{protein: {function type: number of its samples}}.
+
+    A sample protein id of the form '<protein>|function_type=<type>'
+    (measurements.function_type_protein_id) names its type itself; those exist only for a protein
+    measured under several types. For a plain id the type comes from StructMAn's measurement table via
+    config, and only DEFAULT_FUNCTION_TYPE when that is unavailable.
+
+    Passing no config was the original behaviour and is wrong for every single type protein: on
+    goldstandard_strict_v5_3_df it counted all 325 SKEMPI proteins and all Stability proteins as
+    OrganismalFitness, leaving Stability out of the balancing altogether and Binding with the 3
+    multi type proteins that happen to carry a Binding measurement.
+    """
+    single_type_of = protein_function_types(config) if config is not None else {}
+    counts: dict[str, dict[str, int]] = {}
+    for sample_id in sample_ids:
+        protein_id = sample_id[0] if isinstance(sample_id, tuple) else sample_id
+        protein = base_protein_id(protein_id)
+        if FUNCTION_TYPE_PROTEIN_SEPARATOR in protein_id:
+            function_type = function_type_of_protein_id(protein_id)
+        else:
+            function_type = single_type_of.get(protein, DEFAULT_FUNCTION_TYPE)
+        per_type = counts.setdefault(protein, {})
+        per_type[function_type] = per_type.get(function_type, 0) + 1
+    return counts
+
+
+def assign_clusters_to_folds(config, clusters: dict[str, list[str]],
+                             counts_of: dict[str, dict[str, int]], folds: int) -> dict[str, int]:
+    """Distributes similarity clusters over folds, balancing every function type at once.
+
+    Each cluster carries a vector of per type sample counts instead of one number, and goes, largest
+    cluster first, to the fold where the marginal squared deviation from every type's target grows least.
+    Afterwards a repair pass moves the smallest suitable cluster into any (fold, type) cell that is still
+    empty, which is what guarantees that every fold can score every function type.
+
+    Returns {protein: fold}. Why this replaces a scalar weight: with one number per cluster the solver
+    balances protein or sample counts only, and a fold can end up without a single Binding or Activity
+    protein, which makes the per function type cross validation scores of that fold meaningless.
+    """
+    cluster_counts = {}
+    totals: dict[str, int] = {}
+    for rep, members in clusters.items():
+        vector: dict[str, int] = {}
+        for member in members:
+            for function_type, n in counts_of.get(member, {}).items():
+                vector[function_type] = vector.get(function_type, 0) + n
+                totals[function_type] = totals.get(function_type, 0) + n
+        cluster_counts[rep] = vector
+
+    types = sorted(totals)
+    if len(types) == 0:
+        return {}
+    target = {function_type: totals[function_type] / folds for function_type in types}
+
+    # A type living in fewer clusters than there are folds cannot reach every fold, however it is assigned
+    carriers = {function_type: sum(1 for vector in cluster_counts.values() if vector.get(function_type, 0) > 0)
+                for function_type in types}
+    short = {function_type: n for function_type, n in carriers.items() if n < folds}
+    if len(short) > 0:
+        config.logger.warning(
+            'Type aware split: these function types live in fewer clusters than there are folds, so some '
+            f'fold must stay empty for them: {short} ({folds} folds)')
+
+    order = sorted(cluster_counts, key = lambda rep: -sum(cluster_counts[rep].values()))
+    fold_counts = [{function_type: 0 for function_type in types} for _ in range(folds)]
+    fold_of_cluster: dict[str, int] = {}
+
+    for rep in order:
+        vector = cluster_counts[rep]
+        best_fold, best_cost = 0, None
+        for fold in range(folds):
+            cost = 0.0
+            for function_type in types:
+                if target[function_type] <= 0:
+                    continue
+                # The MARGINAL squared deviation from this type's target, not the absolute load: a fold
+                # already heavy with another type must not repel a type it holds none of, which is what
+                # concentrated Stability in two folds while its own clusters were spread thinly.
+                have = fold_counts[fold][function_type] - target[function_type]
+                after = have + vector.get(function_type, 0)
+                cost += (after * after - have * have) / (target[function_type] * target[function_type])
+            if best_cost is None or cost < best_cost:
+                best_fold, best_cost = fold, cost
+        for function_type, n in vector.items():
+            fold_counts[best_fold][function_type] += n
+        fold_of_cluster[rep] = best_fold
+
+    _repair_empty_type_cells(config, types, carriers, folds, cluster_counts, fold_counts, fold_of_cluster)
+
+    prot_fold = {}
+    for rep, members in clusters.items():
+        for prot_id in members:
+            prot_fold[prot_id] = fold_of_cluster[rep]
+
+    _log_type_composition(config, types, totals, folds, fold_counts, cluster_counts)
+    return prot_fold
+
+
+def _repair_empty_type_cells(config, types, carriers, folds, cluster_counts, fold_counts, fold_of_cluster):
+    """Moves the smallest suitable cluster into every (fold, function type) cell that is still empty.
+
+    A donor fold has to keep at least one cluster of that type itself, so a repair never trades one empty
+    cell for another. Types that cannot reach every fold (carriers < folds) are skipped.
+    """
+    for function_type in types:
+        if carriers[function_type] < folds:
+            continue
+        for fold in range(folds):
+            if fold_counts[fold][function_type] > 0:
+                continue
+            donors = {}
+            for rep, vector in cluster_counts.items():
+                if vector.get(function_type, 0) > 0:
+                    donors.setdefault(fold_of_cluster[rep], []).append(rep)
+            candidates = [rep for source, reps in donors.items() if len(reps) > 1 for rep in reps]
+            if len(candidates) == 0:
+                continue
+            # the smallest cluster, so the move disturbs the balance of the other types as little as possible
+            moved = min(candidates, key = lambda rep: sum(cluster_counts[rep].values()))
+            source = fold_of_cluster[moved]
+            for name, n in cluster_counts[moved].items():
+                fold_counts[source][name] -= n
+                fold_counts[fold][name] += n
+            fold_of_cluster[moved] = fold
+            config.logger.info(f'Type aware split: moved cluster {moved} from fold {source} to fold {fold}, '
+                               f'which held no {function_type} sample')
+
+
+def _log_type_composition(config, types, totals, folds, fold_counts, cluster_counts):
+    config.logger.info(f'Type aware split over {len(cluster_counts)} clusters at a similarity of '
+                       f'{SPLIT_CLUSTER_SIMILARITY}, {folds} folds:')
+    header = ' '.join(f'{function_type[:13]:>14}' for function_type in types)
+    config.logger.info(f'{"fold":<6}{header}{"total":>12}')
+    for fold in range(folds):
+        row = ' '.join(f'{fold_counts[fold][function_type]:>14}' for function_type in types)
+        config.logger.info(f'{fold:<6}{row}{sum(fold_counts[fold].values()):>12}')
+    config.logger.info(f'{"ideal":<6}' + ' '.join(f'{totals[t] // folds:>14}' for t in types))
+    for function_type in types:
+        if totals[function_type] == 0:
+            continue
+        worst = max(fold_counts[fold][function_type] for fold in range(folds)) / totals[function_type]
+        # the largest single cluster of a type is a share no assignment can go below
+        floor = max(vector.get(function_type, 0) for vector in cluster_counts.values()) / totals[function_type]
+        empty = sum(1 for fold in range(folds) if fold_counts[fold][function_type] == 0)
+        config.logger.info(f'   {function_type:<22} worst fold {worst * 100:5.1f} %, '
+                           f'unavoidable floor {floor * 100:5.1f} %, {empty} empty folds')
 
 
 def protein_similarities(config, seq_map: dict[str, str]) -> dict[tuple[str, str], float]:
@@ -1653,8 +1841,16 @@ def protein_similarities(config, seq_map: dict[str, str]) -> dict[tuple[str, str
         hits_file = f'{tmp_folder}/hits.m8'
         with open(fasta, 'w') as f:
             f.write(''.join(f'>{prot_id}\n{seq}\n' for prot_id, seq in seq_map.items()))
+        # The identity x coverage threshold of the caller decides, so the search itself must not drop a
+        # borderline hit. An E-value cut does exactly that, and it scales with the database size, so
+        # growing the data set silently loses pairs: at -e 1e-3 the goldstandard going from 465 to 792
+        # proteins lost 34 pairs above 0.3 identity, 35 of the resulting protein pairs ending up in two
+        # different cross validation folds. The pair set saturates at -e 1000 (identical to -e 1e5) and
+        # is then independent of the database size, for 0.2 s more on 792 proteins. --max-seqs likewise
+        # has to stay above the number of proteins, or the prefilter truncates a large set's hit lists.
         subprocess.run([config.mmseqs_path or 'mmseqs', 'easy-search', fasta, fasta, hits_file, f'{tmp_folder}/tmp',
-                        '-s', '7.5', '-e', '1e-3', '--threads', str(config.proc_n),
+                        '-s', '7.5', '-e', '1000', '--max-seqs', str(max(300, 2 * len(seq_map))),
+                        '--threads', str(config.proc_n),
                         '--format-output', 'query,target,fident,qcov,tcov,qlen,tlen'],
                        check = True, stdout = subprocess.DEVNULL, stderr = subprocess.DEVNULL)
         with open(hits_file, 'r') as f:
@@ -1737,12 +1933,19 @@ def log_fold_similarities(config, prot_fold: dict[str, int], similarities: dict[
     config.logger.info('\n'.join(lines))
 
 
-def get_datasail_protein_split_assignment(config) -> dict[str, int]:
+def get_datasail_protein_split_assignment(config, type_weights: dict[str, dict[str, int]] | None = None) -> dict[str, int]:
     # Sequence-identity aware clustering of the proteins in config.path_to_sequence_fasta into
     # config.crossValidation_fold folds, so that similar/related proteins don't end up split
     # across folds (which DataSAIL_cv itself relies on for the xgboost cross validation).
     # DataSAIL gets the similarities of protein_similarities, with groups of near identical proteins
     # (DATASAIL_GROUP_SIMILARITY) as one weighted entity, whose fold all its members get.
+    #
+    # With type_weights ({protein: {function type: samples}}) and config.type_aware_split, the fold
+    # assignment is made here instead (type_aware_protein_split_assignment): DataSAIL balances one
+    # number per entity, which lets a fold come out without a single sample of a function type.
+    if type_weights is not None and getattr(config, 'type_aware_split', False) and not config.random_split:
+        return type_aware_protein_split_assignment(config, type_weights)
+
     datasail_test_size = 100 // config.crossValidation_fold
     splits = [datasail_test_size] * config.crossValidation_fold
     names = [f'split_{x}' for x in range(config.crossValidation_fold)]
@@ -1832,6 +2035,39 @@ def get_datasail_protein_split_assignment(config) -> dict[str, int]:
     return prot_fold
 
 
+def type_aware_protein_split_assignment(config, type_weights: dict[str, dict[str, int]]) -> dict[str, int]:
+    """The fold of every protein, balanced per function type instead of per protein count.
+
+    One joint split over all proteins, not one split per function type: 59 to 78 % of the samples of
+    Expression, Activity, Binding and OrganismalFitness sit on proteins that another type measures too
+    (StructMAn merges input entries by sequence, the function type belongs to the entry), so the types
+    are not separable sets and splitting them apart and glueing the shards back together cannot be made
+    leak free - with 5 shared proteins over 4 shards two of them share a shard and then force two shards
+    of the other type into one fold, which no permutation of shards can do.
+
+    So the proteins stay one pool, clustered at SPLIT_CLUSTER_SIMILARITY, and only the OBJECTIVE becomes
+    type aware (assign_clusters_to_folds).
+    """
+    seq_map = {prot_id: seqs[0] for prot_id, seqs in parseFasta(config.path_to_sequence_fasta).items()}
+    similarities = protein_similarities(config, seq_map)
+
+    clusters = group_similar_proteins(list(seq_map.keys()), similarities, SPLIT_CLUSTER_SIMILARITY)
+    if config.verbosity >= 2:
+        merged = sorted((len(members) for members in clusters.values()), reverse = True)[:5]
+        config.logger.info(f'Type aware split: {len(seq_map)} proteins in {len(clusters)} clusters at '
+                           f'{SPLIT_CLUSTER_SIMILARITY}, largest clusters {merged}')
+
+    without_samples = [prot_id for prot_id in seq_map if prot_id not in type_weights]
+    if len(without_samples) > 0 and config.verbosity >= 2:
+        config.logger.info(f'Type aware split: {len(without_samples)} proteins of the sequence file carry no '
+                           'sample and only pull their cluster partners along')
+
+    prot_fold = assign_clusters_to_folds(config, clusters, type_weights, config.crossValidation_fold)
+
+    log_fold_similarities(config, prot_fold, similarities)
+    return prot_fold
+
+
 class DataSAIL_cv(CrossValidation):
     __slots__ = cv_slots + ['prots', 'subslice_refs']
     def __init__(self, samples_store_id = None, sampleSpace: SampleSpace | None = None, config: Config = None, as_list = None):
@@ -1857,7 +2093,8 @@ class DataSAIL_cv(CrossValidation):
             config.logger.info(f'Time for init DataSAIL_cv Part 1: {t1-t0}')
 
         if not config.random_split:
-            prot_fold = get_datasail_protein_split_assignment(config)
+            # the samples per protein and function type, so the folds can be balanced per type
+            prot_fold = get_datasail_protein_split_assignment(config, type_sample_counts(sample_list, config))
 
         t2 = time.time()
         if config.verbosity >= 2:
@@ -2020,22 +2257,121 @@ def load_sample_weight_map(config: Config) -> dict[str, float]:
     return weight_map
 
 
-def sample_weight_vector(config: Config, sample_ids) -> np.ndarray | None:
-    """The weights of those samples in their row order, or None when no weight file is configured.
+def system_weight_basis(config: Config, sample_ids) -> np.ndarray | None:
+    """Per row the two numbers a per-system weight needs, as an (n, 2) array: the sample count of the
+    row's (similarity system, function type) unit, and the index of its function type.
 
-    The weight of a sample is the weight of its protein; a protein the file does not mention keeps 1.
+    The weight itself is NOT stored, because it depends on system_weight_alpha, which the HPO varies
+    AFTER these matrices have been put into the object store. system_weights_from_basis turns the basis
+    into weights per fit instead, which costs one vectorised pass over a float array.
+
+    The unit sizes of every type are cached on config as system_weight_types = {type index:
+    (samples of the type, [unit sizes])}, so the per type normalisation is available wherever the basis
+    is turned into weights. Returns None when the proteins cannot be clustered (no sequence fasta).
+    """
+    cached = getattr(config, 'system_weight_units', None)
+    if cached is None:
+        fasta = getattr(config, 'path_to_sequence_fasta', None)
+        if not fasta or not os.path.isfile(fasta):
+            config.system_weight_units = {}
+            config.system_weight_types = {}
+            return None
+        seq_map = {prot_id: seqs[0] for prot_id, seqs in parseFasta(fasta).items()}
+        clusters = group_similar_proteins(list(seq_map), protein_similarities(config, seq_map),
+                                          SPLIT_CLUSTER_SIMILARITY)
+        system_of = {member: rep for rep, members in clusters.items() for member in members}
+
+        # samples per (system, type), over ALL samples, so the basis does not depend on the slice
+        counts = type_sample_counts(sample_ids, config)
+        unit_n: dict[tuple[str, str], int] = {}
+        for protein, per_type in counts.items():
+            system = system_of.get(protein, protein)
+            for function_type, n in per_type.items():
+                unit_n[(system, function_type)] = unit_n.get((system, function_type), 0) + n
+
+        type_index = {t: i for i, t in enumerate(sorted({t for _, t in unit_n}))}
+        units: dict[str, tuple[int, int]] = {}
+        for protein, per_type in counts.items():
+            system = system_of.get(protein, protein)
+            multi = len(per_type) > 1
+            for function_type in per_type:
+                sample_protein_id = (f'{protein}{FUNCTION_TYPE_PROTEIN_SEPARATOR}{function_type}'
+                                     if multi else protein)
+                units[sample_protein_id] = (unit_n[(system, function_type)], type_index[function_type])
+        per_type_units: dict[int, tuple[int, list[int]]] = {}
+        for (_, function_type), n in unit_n.items():
+            index = type_index[function_type]
+            total, sizes = per_type_units.get(index, (0, []))
+            per_type_units[index] = (total + n, sizes + [n])
+        config.system_weight_units = units
+        config.system_weight_types = per_type_units
+        if config.verbosity >= 2:
+            config.logger.info(f'Per-system weighting: {len(seq_map)} proteins in {len(clusters)} systems, '
+                               f'{len(unit_n)} (system, function type) units over {len(type_index)} types')
+        cached = units
+
+    if not cached:
+        return None
+    basis = np.ones((len(sample_ids), 2), dtype=np.float32)
+    for row, (prot_id, _) in enumerate(sample_ids):
+        n, index = cached.get(prot_id, (1, -1))
+        basis[row, 0] = n
+        basis[row, 1] = index
+    return basis
+
+
+def system_weights_from_basis(config: Config, basis: np.ndarray | None) -> np.ndarray | None:
+    """The per-sample weights of a basis for the current config.system_weight_alpha.
+
+    A (system, type) unit of n samples gets total weight proportional to n ** alpha, scaled so that each
+    function type keeps the total weight its sample count gives it. alpha 1.0 is therefore exactly the
+    unweighted case and returns None, which keeps the no-weighting code path untouched by default.
+    """
+    if basis is None:
+        return None
+    alpha = float(getattr(config, 'system_weight_alpha', 1.0))
+    if alpha == 1.0:
+        return None
+    per_type = getattr(config, 'system_weight_types', None) or {}
+    weights = np.ones(len(basis), dtype=np.float32)
+    sizes = basis[:, 0]
+    indices = basis[:, 1]
+    for index, (total, unit_sizes) in per_type.items():
+        selected = indices == index
+        if not selected.any():
+            continue
+        denominator = float(sum(n ** alpha for n in unit_sizes))
+        if denominator <= 0:
+            continue
+        scale = total / denominator
+        weights[selected] = scale * np.power(sizes[selected], alpha - 1.0)
+    return weights
+
+
+def sample_weight_vector(config: Config, sample_ids) -> np.ndarray | None:
+    """The weight basis of those samples in their row order, or None when nothing weights them.
+
+    A sample_weight_file still wins and is returned as finished per-row weights (an (n,) array); the
+    per-system scheme returns the (n, 2) basis that system_weights_from_basis resolves per fit.
     """
     weight_map = load_sample_weight_map(config)
-    if not weight_map:
+    if weight_map:
+        return np.array([weight_map.get(prot_id, 1.0) for prot_id, _ in sample_ids], dtype=np.float32)
+    # The basis has to be stored whenever the HPO may still MOVE alpha, not only when it is already
+    # away from 1.0: these matrices are put into the object store once, before the first HPO round.
+    searches_alpha = bool(getattr(config, 'hyperOptimization', None)) and \
+        getattr(config, 'hpo_do_sample_weighting', False) and getattr(config, 'regression', False)
+    if float(getattr(config, 'system_weight_alpha', 1.0)) == 1.0 and not searches_alpha:
         return None
-    return np.array([weight_map.get(prot_id, 1.0) for prot_id, _ in sample_ids], dtype=np.float32)
+    return system_weight_basis(config, sample_ids)
 
 
-def put_data_to_tmp_storage(cv_slice: CrossValidationSlice, samples: SampleSpace, config: Config):
+def put_matrix_to_object_store(feat_matrix: np.ndarray, targets, prot_id_vec: np.ndarray, config: Config,
+                               weight_vec: np.ndarray | None = None):
+    """The held-out data of a slice in the object store, in row batches: ([(X batch ref, y batch ref)], protein vector ref, weight vector ref).
 
-    feat_matrix = get_raw_feat_matrix_from_sample_ids(cv_slice.test_sample_ids, samples.sample_pos_dict, samples.raw_feature_matrix)
-    weight_vec = sample_weight_vector(config, cv_slice.test_sample_ids)
-
+    The columns of feat_matrix are those of the raw feature matrix of the training samples (feat_pos_dict).
+    """
     file_paths: list[tuple[str, str]] = []
 
     # These chunks only partition the host side storage. The batches that reach the GPU

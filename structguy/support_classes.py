@@ -1453,6 +1453,12 @@ class CrossValidationSlice(Slotted_obj):
             if weight_path is not None:
                 part = ray.get(weight_path)
                 weight_vec = part if weight_vec is None else numpy.concatenate((weight_vec, part))
+        # An (n, 2) array is a per-system weight BASIS, resolved here because system_weight_alpha is a
+        # hyperparameter and may have changed since these slices were stored.
+        if weight_vec is not None and weight_vec.ndim == 2:
+            # local, sampleSpace imports this module
+            from structguy.sampleSpace import system_weights_from_basis
+            weight_vec = system_weights_from_basis(config, weight_vec)
         return file_paths, prot_id_vec, weight_vec
     
     def dmat_from_disc(self,
@@ -1503,12 +1509,18 @@ class CrossValidationSlice(Slotted_obj):
         #if not config.use_external_memory_qdm:
         #    mem_context = xgb.config_context()
         #el
+        # As in prepare_ext_mem_qdmatrix: an (n, 2) array is a per-system weight basis and is resolved
+        # here, because system_weight_alpha is a hyperparameter the HPO moves after storage.
+        if weight_vec is not None and weight_vec.ndim == 2:
+            from structguy.sampleSpace import system_weights_from_basis
+            weight_vec = system_weights_from_basis(config, weight_vec)
+
         if config.setup_cuda_mem:
             mem_context = xgb.config_context(use_cuda_async_pool=True)
         else:
             mem_context = xgb.config_context(use_rmm=True)
         with mem_context:
-            
+
             dtrain = xgb.QuantileDMatrix(
                 X,
                 label=Y,

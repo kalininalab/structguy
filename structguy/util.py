@@ -332,6 +332,9 @@ class Config:
         self.addBias = False
         self.remove_t2 = False
         self.prot_based_separation = False
+        # The cross validation folds get balanced per function type (sampleSpace.assign_clusters_to_folds),
+        # so that no fold comes out without samples of a type. False falls back to DataSAIL's own assignment.
+        self.type_aware_split = True
         self.filter_single_variant_prots = False
         self.balanceSubsampling = None
         self.fusePositions = False
@@ -382,6 +385,14 @@ class Config:
         self.number_of_bins = 2
         self.p_val_thresh = 0.81533
         self.sample_weight_parameter = 1.0
+        # Per-system sample weighting: a (similarity system, function type) unit gets weight
+        # proportional to its sample count ** system_weight_alpha, the function type totals kept.
+        # 1.0 is plain per-sample weighting, i.e. no reweighting at all, and is the default; below 1
+        # a system of many measurements counts less than its measurement count. Measured on
+        # goldstandard_strict_v5_3_df: 0.75 and 0.50 both cost about 0.0025 mean ProteinGym
+        # Spearman overall (Stability -0.0052 resp. -0.0112) while real interface binding assays
+        # gained (+0.0113 at 0.50), so the right value is a trade-off the HPO should make.
+        self.system_weight_alpha = 1.0
         self.reg_alpha_exp = 3.5 #1.5215717821360353
         self.reg_c_exp = 3.
         self.reg_thresh_exp = 20.
@@ -480,6 +491,7 @@ class Config:
         self.number_of_bins_half_step = [1,20]
         self.p_val_thresh_half_step = [0.,1.]
         self.sample_weight_parameter_half_step = [0.,1.]
+        self.system_weight_alpha_half_step = [0.25,1.]
 
         overwrite_objective_function = None
 
@@ -602,6 +614,12 @@ class Config:
                     self.prot_based_separation = True
                 elif arg == 'False':
                     self.prot_based_separation = False
+
+            elif opt == 'type_aware_split':
+                if arg == 'True':
+                    self.type_aware_split = True
+                elif arg == 'False':
+                    self.type_aware_split = False
 
             elif opt == 'filterStructuralFeatures':
                 if arg == 'True':
@@ -951,6 +969,7 @@ class Config:
             "number_of_bins",
             "p_val_thresh",
             "sample_weight_parameter",
+            "system_weight_alpha",
             "reg_alpha_exp",
             "reg_c_exp",
             "reg_thresh_exp",
@@ -1085,6 +1104,9 @@ class Config:
                     continue
                 if opt == 'sample_weight_parameter':
                     self.sample_weight_parameter = float(arg)
+                    continue
+                if opt == 'system_weight_alpha':
+                    self.system_weight_alpha = float(arg)
                     continue
                 if opt == 'reg_alpha_exp':
                     self.reg_alpha_exp = float(arg)

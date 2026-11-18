@@ -2327,7 +2327,14 @@ def initParameters(
             # else:
             # pass
             # parameters['geometric_exponent'] = Parameter('geometric_exponent', 'real', half_step_limits = config.geometric_exponent_bounds)
-            pass
+
+            # Per-system sample weighting (sampleSpace.system_weight_map). 1.0 is no reweighting and the
+            # default, so an HPO that never leaves 1.0 reproduces the unweighted model exactly. The lower
+            # bound is 0.25, not 0: full per-system balance leaves an effective sample size of 6.4 % with
+            # weights up to 547, measurably worse than the schemes that already lost.
+            parameters['system_weight_alpha'] = Parameter('system_weight_alpha', 'real',
+                                                          half_step_limits = config.system_weight_alpha_half_step,
+                                                          regression_specific = True)
         else:
             parameters["class_weight"] = Parameter("class_weight", "categorical", possible_values=config.class_weights, classification_specific=True)
 
