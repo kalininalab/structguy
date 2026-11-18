@@ -21,7 +21,7 @@ import xgboost as xgb
 
 from structguy.scripts import radarplot
 from structman.base_utils.base_utils import Errorlog, resolve_path, pack, unpack, deep_get_size_of, sizeof_fmt
-from structguy.consts import feat_name_category_dict, feature_categories, INTERACTING_POSITIONS_CATEGORY
+from structguy.consts import feat_name_category_dict, feature_categories, INTERACTING_POSITIONS_CATEGORY, MUTANT_MODEL_CATEGORY, MUTANT_MODEL_FEATURE_PREFIXES
 from structguy.base_classes import Feature
 
 # StructMAn's search modes (structman.base_utils.config_class.SEARCH_MODES), the suffix of its output names
@@ -332,6 +332,9 @@ class Config:
         self.addBias = False
         self.remove_t2 = False
         self.prot_based_separation = False
+        # The cross validation folds get balanced per function type (sampleSpace.assign_clusters_to_folds),
+        # so that no fold comes out without samples of a type. False falls back to DataSAIL's own assignment.
+        self.type_aware_split = True
         self.filter_single_variant_prots = False
         self.balanceSubsampling = None
         self.fusePositions = False
@@ -343,9 +346,21 @@ class Config:
         self.weighting = None#'subsample_distance'
         self.geometric_exponent = 2
 
+        # Per protein sample weights for the training loss, '<protein id>\t<weight>' per line, as
+        # xgboost's sample weights. A protein the file does not mention keeps weight 1. The policy
+        # (what is balanced, and how hard) lives in the file, not here, so two arms of an experiment
+        # are two files. Without a file nothing is weighted, which is what the training did before:
+        # the older weight vectors (calcSampleWeights, check_auto_weights) never reached xgboost.
+        self.sample_weight_file = None
+        self.sample_weight_map = None
+
         #HPO setup
         self.hyperOptimization='twoDim'
         self.cv_hpo = False
+        # --eval_dataset: project file of a dataset the HPO scores its candidates on, instead of the cross validation
+        self.eval_dataset_path = None
+        # Set by the build when the HPO runs on the evaluation dataset split
+        self.eval_dataset_hpo = False
         self.cv_hpo_limiter = None
         self.cv_counters = None
         self.optimize_mean = True
@@ -374,6 +389,14 @@ class Config:
         self.number_of_bins = 2
         self.p_val_thresh = 0.81533
         self.sample_weight_parameter = 1.0
+        # Per-system sample weighting: a (similarity system, function type) unit gets weight
+        # proportional to its sample count ** system_weight_alpha, the function type totals kept.
+        # 1.0 is plain per-sample weighting, i.e. no reweighting at all, and is the default; below 1
+        # a system of many measurements counts less than its measurement count. Measured on
+        # goldstandard_strict_v5_3_df: 0.75 and 0.50 both cost about 0.0025 mean ProteinGym
+        # Spearman overall (Stability -0.0052 resp. -0.0112) while real interface binding assays
+        # gained (+0.0113 at 0.50), so the right value is a trade-off the HPO should make.
+        self.system_weight_alpha = 1.0
         self.reg_alpha_exp = 3.5 #1.5215717821360353
         self.reg_c_exp = 3.
         self.reg_thresh_exp = 20.
@@ -472,6 +495,7 @@ class Config:
         self.number_of_bins_half_step = [1,20]
         self.p_val_thresh_half_step = [0.,1.]
         self.sample_weight_parameter_half_step = [0.,1.]
+        self.system_weight_alpha_half_step = [0.25,1.]
 
         overwrite_objective_function = None
 
@@ -594,6 +618,12 @@ class Config:
                     self.prot_based_separation = True
                 elif arg == 'False':
                     self.prot_based_separation = False
+
+            elif opt == 'type_aware_split':
+                if arg == 'True':
+                    self.type_aware_split = True
+                elif arg == 'False':
+                    self.type_aware_split = False
 
             elif opt == 'filterStructuralFeatures':
                 if arg == 'True':
@@ -875,6 +905,9 @@ class Config:
             elif opt == 'msa_folder_path':
                 self.msa_folder_path = arg
 
+            elif opt == 'sample_weight_file':
+                self.sample_weight_file = arg
+
         if self.path_to_structman_alignments is None and self.path_structural_feature_table is not None:
             # StructMAn names the folder like the feature file: alignments_<search mode> next to
             # <session>_<search mode>.features.tsv. A plain alignments folder is from before the
@@ -940,6 +973,7 @@ class Config:
             "number_of_bins",
             "p_val_thresh",
             "sample_weight_parameter",
+            "system_weight_alpha",
             "reg_alpha_exp",
             "reg_c_exp",
             "reg_thresh_exp",
@@ -1074,6 +1108,9 @@ class Config:
                     continue
                 if opt == 'sample_weight_parameter':
                     self.sample_weight_parameter = float(arg)
+                    continue
+                if opt == 'system_weight_alpha':
+                    self.system_weight_alpha = float(arg)
                     continue
                 if opt == 'reg_alpha_exp':
                     self.reg_alpha_exp = float(arg)
@@ -2453,6 +2490,8 @@ def categorize_feat_by_name(featname):
         return feat_name_category_dict[featname]
     if _INTERACTING_POSITION_FEATURE.match(featname):
         return INTERACTING_POSITIONS_CATEGORY, 0
+    if featname.startswith(MUTANT_MODEL_FEATURE_PREFIXES):
+        return MUTANT_MODEL_CATEGORY, 0
     if featname.count('GPW ref') > 0:
         if featname.count('close') > 0:
             return 0, 0

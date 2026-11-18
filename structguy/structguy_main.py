@@ -65,7 +65,9 @@ def parse_arguments(argument_start = 2, manual_args = None):
                 'random_start', # Start the HPO with random hyperparameter rounds instead of the given/default ones
                 'hpo_single_model', # The HPO trains one model per CV fold instead of one per inner split; the final evaluation is not affected
                 'log_interactions', # SHAP interaction values of the first boosters, ranked in feature_interactions_ranked.tsv
-                'legacy_corr_filter', # The correlation filter before the best-first rewrite, for comparisons                'variants=', # variant_features: file with one sequence per line, substitution variants of a protein
+                'legacy_corr_filter', # The correlation filter before the best-first rewrite, for comparisons
+                'variants=', # variant_features: file with one sequence per line, substitution variants of a protein
+                'eval_dataset=', # HPO: project file of a dataset to score the candidates on (mean protein-wise Spearman), instead of the CV
                 'variant_protein=', # variant_features: id of that protein, by default the one with the most identical sequence
             ]
             opts, args = getopt.getopt(argv, "i:n:m:d", long_paras)
@@ -125,6 +127,7 @@ def parse_arguments(argument_start = 2, manual_args = None):
     log_interactions = False
     path_to_variants_file = None
     variant_protein = None
+    eval_dataset_path = None
 
     for opt, arg in opts:
         if opt == '-i':
@@ -264,6 +267,12 @@ def parse_arguments(argument_start = 2, manual_args = None):
         if opt == '--variant_protein':
             variant_protein = arg
 
+        if opt == '--eval_dataset':
+            eval_dataset_path = os.path.abspath(arg)
+            if not os.path.isfile(eval_dataset_path):
+                print(f'Error: {eval_dataset_path} is not a valid file path')
+                return
+
     if path_to_model is not None:
         if path_to_model.count('/') > 0:
             model_name = path_to_model.rsplit("/",1)[1].rsplit('.',1)[0]
@@ -295,6 +304,7 @@ def parse_arguments(argument_start = 2, manual_args = None):
         config.path_to_variants_file = path_to_variants_file
     if variant_protein is not None:
         config.variant_protein = variant_protein
+    config.eval_dataset_path = eval_dataset_path
     config.model_name = model_name
     config.overwrite = overwrite
     config.random_split = random_split

@@ -85,6 +85,16 @@ def base_protein_id(protein_id: str) -> str:
     return protein_id.split(FUNCTION_TYPE_PROTEIN_SEPARATOR, 1)[0]
 
 
+def function_type_of_protein_id(protein_id: str) -> str:
+    """The function type a sample protein id carries, the default one when it carries none.
+
+    The counterpart of function_type_protein_id, used by the type aware fold assignment to weigh a
+    protein per function type instead of by its sample count alone.
+    """
+    _, separator, function_type = protein_id.partition(FUNCTION_TYPE_PROTEIN_SEPARATOR)
+    return function_type if separator else DEFAULT_FUNCTION_TYPE
+
+
 def input_measurement_table_path(config) -> str | None:
     """StructMAn's input measurement table next to its feature table, if it was written."""
     feature_table = getattr(config, 'path_structural_feature_table', None)

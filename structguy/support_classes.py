@@ -97,7 +97,7 @@ class Iterator(xgb.DataIter):
 
     def __init__(
         self, file_paths: list[tuple[str, str, str]], device: str = 'cuda', max_batch_bytes: int | None = None,
-        gpu_column_select: bool = True
+        gpu_column_select: bool = True, weights: numpy.ndarray | None = None
     ) -> None:
         self.device = device
         self._gpu_column_select = gpu_column_select
@@ -107,6 +107,10 @@ class Iterator(xgb.DataIter):
         self._it = 0
         self._row = 0
         self._chunk = None
+        # Sample weights over all rows of all chunks, in their row order; cut per batch like the
+        # labels and counted by _weight_row, which does not need the chunk boundaries
+        self._weights = weights
+        self._weight_row = 0
         self._ext_dat = None
         # Host side time per step, to tell it apart from the time xgboost spends itself (log_times)
         self.t_get = 0.0
@@ -148,6 +152,10 @@ class Iterator(xgb.DataIter):
             n_rows = max(1, self._max_batch_bytes // row_bytes)
 
         end = min(self._row + n_rows, X.shape[0])
+        w_batch = None
+        if self._weights is not None:
+            w_batch = self._weights[self._weight_row:self._weight_row + (end - self._row)]
+            self._weight_row += end - self._row
         t0 = time.time()
         #trim down to selected features, only the rows of this batch are copied
         if self.device != "cpu" and self._gpu_column_select:
@@ -170,10 +178,12 @@ class Iterator(xgb.DataIter):
             t0 = time.time()
             X_batch = cp.asarray(X_batch)
             y_batch = cp.array(y_batch)
+            if w_batch is not None:
+                w_batch = cp.array(w_batch)
             self.t_to_device += time.time() - t0
         self.n_batches += 1
 
-        return X_batch, y_batch, feat_names, cat_vec
+        return X_batch, y_batch, feat_names, cat_vec, w_batch
 
     def next(self, input_data: Callable) -> bool:
         """Advance the iterator by 1 step and pass the data to XGBoost.  This function
@@ -191,12 +201,20 @@ class Iterator(xgb.DataIter):
 
         # input_data is a keyword-only function passed in by XGBoost and has the similar
         # signature to the ``DMatrix`` constructor.
-        X, y, feat_names, cat_vec = self.load_batch()
-        input_data(data=X,
-            label=y,
-            feature_names = feat_names,
-            feature_types=cat_vec
-            )
+        X, y, feat_names, cat_vec, w = self.load_batch()
+        if w is None:
+            input_data(data=X,
+                label=y,
+                feature_names = feat_names,
+                feature_types=cat_vec
+                )
+        else:
+            input_data(data=X,
+                label=y,
+                weight=w,
+                feature_names = feat_names,
+                feature_types=cat_vec
+                )
         return True
 
     def reset(self) -> None:
@@ -204,6 +222,7 @@ class Iterator(xgb.DataIter):
         self._it = 0
         self._row = 0
         self._chunk = None
+        self._weight_row = 0
 
     def log_times(self, config: Config, label: str, t_total: float) -> None:
         """Log how much of building a DMatrix from this iterator was host side data preparation."""
@@ -1361,7 +1380,7 @@ class CrossValidationSlice(Slotted_obj):
         if config.verbosity >= 5:
             config.logger.info('Call of get_extmem_dtrain')
 
-        file_paths, prot_id_vec = self.prepare_ext_mem_qdmatrix(
+        file_paths, prot_id_vec, weight_vec = self.prepare_ext_mem_qdmatrix(
             config,
             feat_pos_dict,
             features
@@ -1379,10 +1398,18 @@ class CrossValidationSlice(Slotted_obj):
             if config.verbosity >= 3:
                 config.logger.info(f'External memory batches limited to {max_batch_bytes / 2**20:.1f} MiB of feature data ({len(file_paths)} stored chunks)')
             it = Iterator(device="cuda", file_paths=file_paths, max_batch_bytes=max_batch_bytes,
-                          gpu_column_select=getattr(config, 'gpu_column_select', True))
+                          gpu_column_select=getattr(config, 'gpu_column_select', True),
+                          weights=weight_vec)
 
             if config.verbosity >= 5:
                 config.logger.info('Iterator is setup in get_extmem_dtrain')
+            if config.verbosity >= 1:
+                if weight_vec is None:
+                    config.logger.info('Training without sample weights')
+                else:
+                    config.logger.info(f'Training with sample weights: {len(weight_vec)} rows, mean '
+                                       f'{float(weight_vec.mean()):.4f}, min {float(weight_vec.min()):.4g}, '
+                                       f'max {float(weight_vec.max()):.4g}')
 
             t0 = time.time()
             ext_dtrain = xgb.ExtMemQuantileDMatrix(
@@ -1412,8 +1439,9 @@ class CrossValidationSlice(Slotted_obj):
 
 
         prot_id_vec = None
+        weight_vec = None
         for train_cv_id in self.train_slice_ids:
-            data_paths, prot_vec_path = config.file_path_dict[train_cv_id]
+            data_paths, prot_vec_path, weight_path = config.file_path_dict[train_cv_id]
             for tr_fp, te_fp in data_paths:
                 file_paths.append((tr_fp, te_fp, extra_data_ref))
 
@@ -1421,7 +1449,17 @@ class CrossValidationSlice(Slotted_obj):
                 prot_id_vec = ray.get(prot_vec_path) #numpy.load(prot_vec_path, allow_pickle=True)
             else:
                 prot_id_vec = numpy.concatenate((prot_id_vec, ray.get(prot_vec_path))) #numpy.load(prot_vec_path, allow_pickle=True)))
-        return file_paths, prot_id_vec
+            # The weights of the slices in the same order as their chunks and their protein vectors
+            if weight_path is not None:
+                part = ray.get(weight_path)
+                weight_vec = part if weight_vec is None else numpy.concatenate((weight_vec, part))
+        # An (n, 2) array is a per-system weight BASIS, resolved here because system_weight_alpha is a
+        # hyperparameter and may have changed since these slices were stored.
+        if weight_vec is not None and weight_vec.ndim == 2:
+            # local, sampleSpace imports this module
+            from structguy.sampleSpace import system_weights_from_basis
+            weight_vec = system_weights_from_basis(config, weight_vec)
+        return file_paths, prot_id_vec, weight_vec
     
     def dmat_from_disc(self,
         config: Config,
@@ -1435,8 +1473,12 @@ class CrossValidationSlice(Slotted_obj):
 
         prot_id_vec = None
 
+        weight_vec = None
         for train_cv_id in self.train_slice_ids:
-            data_paths, prot_vec_path = config.file_path_dict[train_cv_id]
+            data_paths, prot_vec_path, weight_path = config.file_path_dict[train_cv_id]
+            if weight_path is not None:
+                part = ray.get(weight_path)
+                weight_vec = part if weight_vec is None else numpy.concatenate((weight_vec, part))
             for tr_fp, te_fp in data_paths:
                 #tr_chunk = numpy.load(tr_fp, allow_pickle=True)
                 tr_chunk = ray.get(tr_fp)
@@ -1467,15 +1509,22 @@ class CrossValidationSlice(Slotted_obj):
         #if not config.use_external_memory_qdm:
         #    mem_context = xgb.config_context()
         #el
+        # As in prepare_ext_mem_qdmatrix: an (n, 2) array is a per-system weight basis and is resolved
+        # here, because system_weight_alpha is a hyperparameter the HPO moves after storage.
+        if weight_vec is not None and weight_vec.ndim == 2:
+            from structguy.sampleSpace import system_weights_from_basis
+            weight_vec = system_weights_from_basis(config, weight_vec)
+
         if config.setup_cuda_mem:
             mem_context = xgb.config_context(use_cuda_async_pool=True)
         else:
             mem_context = xgb.config_context(use_rmm=True)
         with mem_context:
-            
+
             dtrain = xgb.QuantileDMatrix(
                 X,
-                label=Y, 
+                label=Y,
+                weight=None if weight_vec is None else cp.asarray(weight_vec),
                 feature_types=cat_vec,
                 enable_categorical=True,
                 feature_names = self.feature_names,
@@ -1497,7 +1546,8 @@ class CrossValidationSlice(Slotted_obj):
 
         extra_data_ref = ray.put((self.feature_names, cat_vec, feat_id_vec))
 
-        data_paths, prot_vec_path = config.file_path_dict[self.test_slice_id]
+        # the held-out data is scored unweighted, so the metric stays comparable between runs
+        data_paths, prot_vec_path, _ = config.file_path_dict[self.test_slice_id]
         for tr_fp, te_fp in data_paths:
             data_refs.append((tr_fp, te_fp, extra_data_ref))
             
@@ -1516,7 +1566,7 @@ class CrossValidationSlice(Slotted_obj):
         X = None
         Y = None
 
-        data_refs, prot_vec_path = config.file_path_dict[self.test_slice_id]
+        data_refs, prot_vec_path, _ = config.file_path_dict[self.test_slice_id]
         for tr_fp, te_fp in data_refs:
             #tr_chunk = numpy.load(tr_fp, allow_pickle=True)
             tr_chunk = ray.get(tr_fp)
@@ -1565,7 +1615,8 @@ class CrossValidationSlice(Slotted_obj):
         data_refs: list[tuple[ray.ObjectRef, ray.ObjectRef, ray.ObjectRef]] = []
         extra_data_ref = ray.put((self.feature_names, cat_vec, feat_id_vec))
 
-        data_paths, prot_vec_path = config.file_path_dict[self.test_slice_id]
+        # the held-out data is scored unweighted, so the metric stays comparable between runs
+        data_paths, prot_vec_path, _ = config.file_path_dict[self.test_slice_id]
         for tr_fp, te_fp in data_paths:
             data_refs.append((tr_fp, te_fp, extra_data_ref))
         
