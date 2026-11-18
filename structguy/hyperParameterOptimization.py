@@ -1330,13 +1330,21 @@ def bayesian_optimisation(
         # multi_gpu * threads_per_gpu model slots. One candidate trains a model per sub-slice of
         # every CV fold; as many candidates run in parallel as it takes to fill the slots.
         model_slots = config.multi_gpu * int(config.threads_per_gpu)
-        if config.cv_counters is not None:
+        if getattr(config, 'eval_dataset_hpo', False):
+            # A single slice on the full training set, with every fold as an inner split
+            n_cv_folds = 1
+        elif config.cv_counters is not None:
             n_cv_folds = len(config.cv_counters)
         elif config.cv_hpo_limiter is not None:
             n_cv_folds = min(config.cv_hpo_limiter, config.crossValidation_fold)
         else:
             n_cv_folds = config.crossValidation_fold
-        models_per_fold = 1 if getattr(config, 'use_one_sub_slice', False) else config.crossValidation_fold - 1
+        if getattr(config, 'use_one_sub_slice', False):
+            models_per_fold = 1
+        elif getattr(config, 'eval_dataset_hpo', False):
+            models_per_fold = config.crossValidation_fold
+        else:
+            models_per_fold = config.crossValidation_fold - 1
         models_per_candidate = max(1, n_cv_folds * models_per_fold)
         filling_procs = max(1, math.ceil(model_slots / models_per_candidate))
         # Candidates beyond those that fill the slots wait in ray's queue and take the GPUs the
@@ -2779,7 +2787,8 @@ def sweep_local_features(
     full_cv_values = grid
     n_folds = int(config.crossValidation_fold)
     screen_folds = int(getattr(config, "hpo_local_features_screen_folds", 1))
-    if 0 < screen_folds < n_folds and len(grid) > 1:
+    # --eval_dataset: there is a single slice, no folds to screen on
+    if 0 < screen_folds < n_folds and len(grid) > 1 and not getattr(config, 'eval_dataset_hpo', False):
         # Set both: trainForest only derives cv_counters from the limiter itself when it is None
         saved_fold_limit = (config.cv_hpo_limiter, config.cv_counters)
         config.cv_hpo_limiter = screen_folds

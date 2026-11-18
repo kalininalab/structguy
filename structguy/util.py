@@ -357,6 +357,10 @@ class Config:
         #HPO setup
         self.hyperOptimization='twoDim'
         self.cv_hpo = False
+        # --eval_dataset: project file of a dataset the HPO scores its candidates on, instead of the cross validation
+        self.eval_dataset_path = None
+        # Set by the build when the HPO runs on the evaluation dataset split
+        self.eval_dataset_hpo = False
         self.cv_hpo_limiter = None
         self.cv_counters = None
         self.optimize_mean = True

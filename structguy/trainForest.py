@@ -2114,7 +2114,8 @@ def trainForest(
                             repeat_index = i
                         )
                     )
-                    if cv_interuption is not None and len(slice_result_ids) == 1:
+                    # Not with a single slice (--eval_dataset): its first score is the full score, not an estimate
+                    if cv_interuption is not None and len(slice_result_ids) == 1 and len(cv_counters) > 1:
                         (
                             forest,
                             scores_obj,

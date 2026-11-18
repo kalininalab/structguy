@@ -40,7 +40,7 @@ from structguy.util import (
     categorize_shap_from_xgb, protein_wise_scatter_plot, log_timing, put_samples
 )
 from structguy.consts import feature_categories
-from structguy.feature_interactions import aggregate_feature_interactions, interaction_folder
+from structguy.feature_interactions import aggregate_feature_interactions, interaction_folder, parse_combination_name
 from structguy.measurements import DatasetMeasurements, base_protein_id
 import glob
 
@@ -129,6 +129,77 @@ def save_feature_importances(outfile, feature_importance_map):
     f.close()
 
 #@profile
+def load_eval_dataset(config: Config, samples: sampleSpace.SampleSpace) -> tuple[numpy.ndarray, numpy.ndarray, list[tuple[str, str]]]:
+    """The samples of the evaluation dataset (--eval_dataset), prepared like those of a prediction with the training set's
+    features: (feature matrix, targets, sample ids). The columns of the matrix are those of the raw feature matrix of the
+    training samples (samples.feat_pos_dict), categorical features carry the codes of the training set.
+
+    Samples without a measurement are left out. Like structguy predict, the processing writes its processed features
+    to the outfolder of the evaluation dataset and its project file.
+    """
+    eval_config = Config(config.eval_dataset_path)
+    # Processing settings of the training run, so both datasets get the same features
+    for attr in ('logger', 'logfile', 'verbosity', 'proc_n', 'ablation', 'no_evo', 'filterStructuralFeatures', 'impute_missing_values'):
+        setattr(eval_config, attr, getattr(config, attr))
+    eval_config.overwrite = False
+    eval_config.predict_mode = True
+
+    if eval_config.target_values is None or not eval_config.regression:
+        raise ValueError(f'The evaluation dataset {config.eval_dataset_path} has no regression target values (target_values in its project file)')
+
+    impute_map = None
+    if config.impute_missing_values:
+        with open(config.path_to_impute_map, 'rb') as f:
+            impute_map = pickle.load(f)
+
+    combination_names = [feat_name for feat_name in samples.feat_pos_dict if parse_combination_name(feat_name) is not None]
+    eval_samples = featureGenerator.createTrainingSet(eval_config, external_impute=impute_map, for_prediction=True, combination_names=combination_names)
+    if combination_names:
+        eval_samples.add_combination_features(combination_names, eval_config)
+
+    feat_names_by_column = sorted(samples.feat_pos_dict, key=samples.feat_pos_dict.get)
+    eval_matrix, eval_targets, eval_sample_ids, _, _ = eval_samples.get_test_data_for_feature_list(feat_names_by_column, eval_config, samples.features)
+    n_missing_features = sum(1 for feat_name in feat_names_by_column if feat_name not in eval_samples.feat_pos_dict)
+    del eval_samples
+
+    measured = [pos for pos, target in enumerate(eval_targets) if target is not None and numpy.isfinite(target)]
+    eval_matrix = numpy.asarray(eval_matrix)[measured]
+    eval_targets = numpy.asarray([eval_targets[pos] for pos in measured], dtype=float)
+    eval_sample_ids = [eval_sample_ids[pos] for pos in measured]
+
+    n_prots = len({prot_id for prot_id, _ in eval_sample_ids})
+    config.logger.info(
+        f'Evaluation dataset {eval_config.dataset_name}: {len(eval_sample_ids)} samples with a measurement of {n_prots} proteins, '
+        f'{len(feat_names_by_column)} features ({n_missing_features} of them missing in its features, they are missing values)'
+    )
+    if n_prots == 0:
+        raise ValueError(f'The evaluation dataset {config.eval_dataset_path} has no samples with a measurement')
+    return eval_matrix, eval_targets, eval_sample_ids
+
+
+def eval_dataset_split(config: Config, samples: sampleSpace.SampleSpace, samples_store_id, cross_val_obj, crossValidation) -> sampleSpace.EvalDatasetSplit:
+    """The HPO input of --eval_dataset: every candidate trains a model on the full training set, with the folds of the
+    cross validation as inner splits for the feature selection and early stopping, and is scored by its mean
+    protein-wise Spearman correlation on the evaluation dataset."""
+    if crossValidation != "DataSAIL":
+        raise ValueError(f'--eval_dataset needs crossValidation = DataSAIL, not {crossValidation}')
+    if not config.cv_hpo:
+        raise ValueError('--eval_dataset needs cv_hpo = True')
+    if config.objective_function != 'Mean Spearman':
+        config.logger.warning(f'--eval_dataset optimizes the mean protein-wise Spearman correlation, objective function {config.objective_function} replaced')
+        config.objective_function = 'Mean Spearman'
+
+    config.eval_dataset_hpo = True
+    eval_matrix, eval_targets, eval_sample_ids = load_eval_dataset(config, samples)
+
+    # The training proteins and the evaluation proteins have to be different proteins: the scores are grouped by protein
+    overlap = {prot_id for prot_id, _ in eval_sample_ids} & {prot_id for prot_id, _ in samples.samples}
+    if overlap:
+        config.logger.warning(f'{len(overlap)} protein ids are in both the training and the evaluation dataset, e.g. {sorted(overlap)[:5]}')
+
+    return sampleSpace.EvalDatasetSplit(cross_val_obj, samples, samples_store_id, eval_matrix, eval_targets, eval_sample_ids, config)
+
+
 def learn(config: Config):
     crossValidation = config.crossValidation
 
@@ -237,6 +308,13 @@ def learn(config: Config):
             initial_training_input = cross_val_obj
         else:
             initial_training_input = cv_slice
+
+        eval_dataset_mode = config.eval_dataset_path is not None and config.hyperOptimization in ("bayesianComplete", "threeDim")
+        if config.eval_dataset_path is not None and not eval_dataset_mode:
+            config.logger.warning(f'--eval_dataset ignored: it only applies to a hyperparameter optimization, {config.hyperOptimization=}')
+        if eval_dataset_mode:
+            with log_timing(config, f'build_model: setting up the evaluation dataset {config.eval_dataset_path}'):
+                initial_training_input = eval_dataset_split(config, samples, samples_store_id, cross_val_obj, crossValidation)
 
         if config.verbosity >= 3:
             config.logger.info(f"Before initial model training: {config.cv_hpo=} {initial_training_input.slice_slices=}")
@@ -351,7 +429,12 @@ def learn(config: Config):
         if samples_store_id is None:
             samples_store_id = ray.put(samples)
 
-        for cv_counter in cross_val_obj.slices:
+        # With --eval_dataset the HPO scored on the evaluation dataset, the cross validation is skipped
+        cv_counters_to_evaluate = [] if eval_dataset_mode else list(cross_val_obj.slices)
+        if eval_dataset_mode:
+            config.logger.info('--eval_dataset: no cross validation after the hyperparameter optimization')
+
+        for cv_counter in cv_counters_to_evaluate:
             cv_slice: CrossValidationSlice = cross_val_obj.slices[cv_counter]
 
             if config.verbosity >= 1:

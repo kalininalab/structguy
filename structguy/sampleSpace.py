@@ -2239,6 +2239,77 @@ class DataSAIL_cv(CrossValidation):
             config.logger.info(f'Time for init DataSAIL_cv Part 6: {t6-t5}')
 
 
+EVAL_SLICE_ID = 'eval_dataset'
+
+
+class EvalDatasetSplit(CrossValidation):
+    """The HPO setup of --eval_dataset: a single slice that trains on all samples and is scored on an external dataset.
+
+    Like the final model, the slice gets one booster per fold of the cross validation as inner split (the double
+    booster takes early stopping and the feature impacts from the held-out fold, so the feature selection never sees
+    the evaluation dataset), and the mean prediction of these boosters is scored on the evaluation dataset.
+
+    Mirrors the layout of DataSAIL_cv, which the remote training expects: the packed slice in the object store, its
+    inner splits in subslice_refs and its held-out data (here: the evaluation dataset) in config.file_path_dict.
+    """
+    __slots__ = cv_slots + ['subslice_refs']
+
+    def __init__(self, cross_val_obj: DataSAIL_cv, sampleSpace: SampleSpace, samples_store_id, eval_matrix: np.ndarray, eval_targets, eval_sample_ids: list[tuple[str, str]], config: Config):
+        super().__init__()
+
+        fold_ids = list(cross_val_obj.slice_ids)
+        train_prots = sorted({base_protein_id(prot_id) for prot_id, _ in sampleSpace.samples})
+
+        eval_slice = CrossValidationSlice(
+            test_ids=None,
+            train_ids=list(sampleSpace.samples.keys()),
+            raw_feature_names=sampleSpace.feature_names,
+            sample_dict=sampleSpace.samples,
+            config=config,
+            name=EVAL_SLICE_ID,
+            train_prots=train_prots,
+        )
+        # Set after the init, which looks the test samples up in the sample dict of the training set
+        eval_slice.test_sample_ids = list(eval_sample_ids)
+        eval_slice.test_targets = np.asarray(eval_targets, dtype=float)
+        eval_slice.test_slice_id = EVAL_SLICE_ID
+        eval_slice.train_slice_ids = fold_ids
+
+        # As for the DataSAIL slices: drops the features that are not in the feature matrix or unusable
+        detectBiasedFeaturesByMeanCorrelation(config, eval_slice, samples_store_id, samples=sampleSpace, dummy_call=True)
+
+        file_paths, prot_vec_ref, weight_ref = put_matrix_to_object_store(
+            eval_matrix, eval_slice.test_targets, eval_slice.get_encoded_test_prot_vec(), config,
+            sample_weight_vector(config, eval_slice.test_sample_ids))
+        config.file_path_dict[EVAL_SLICE_ID] = file_paths, prot_vec_ref, weight_ref
+
+        # The DataSAIL slices are the inner splits: fold k trains on the other folds and holds out fold k
+        slice_refs = [cross_val_obj.slices[fold_id] for fold_id in fold_ids]
+        eval_slice.slice_slices = slice_refs
+
+        self.slice_ids.append(EVAL_SLICE_ID)
+        self.subslice_refs = {EVAL_SLICE_ID: slice_refs}
+        self.slices[EVAL_SLICE_ID] = ray.put(pack(eval_slice))
+
+        if config.verbosity >= 1:
+            n_eval_prots = len({prot_id for prot_id, _ in eval_slice.test_sample_ids})
+            config.logger.info(
+                f'Evaluation dataset split: training on {len(eval_slice.train_sample_ids)} samples of {len(train_prots)} proteins '
+                f'with {len(fold_ids)} inner splits, scored on {len(eval_slice.test_sample_ids)} samples of {n_eval_prots} proteins, '
+                f'{len(eval_slice.feature_names)} features'
+            )
+
+    def reset_confusion_maps(self):
+        # The slice lives packed in the object store, it has no confusion maps here
+        return
+
+
+def put_data_to_tmp_storage(cv_slice: CrossValidationSlice, samples: SampleSpace, config: Config):
+    feat_matrix = get_raw_feat_matrix_from_sample_ids(cv_slice.test_sample_ids, samples.sample_pos_dict, samples.raw_feature_matrix)
+    return put_matrix_to_object_store(feat_matrix, cv_slice.test_targets, cv_slice.get_encoded_test_prot_vec(), config,
+                                      sample_weight_vector(config, cv_slice.test_sample_ids))
+
+
 def load_sample_weight_map(config: Config) -> dict[str, float]:
     """{protein id: weight} of config.sample_weight_file, read once per process ({} without a file)."""
     if config.sample_weight_map is not None:
@@ -2388,7 +2459,6 @@ def put_matrix_to_object_store(feat_matrix: np.ndarray, targets, prot_id_vec: np
 
     config.logger.info(f'{gmem=} {sub_share=} {num_of_batches=} {batch_size=} {sys.getsizeof(feat_matrix)//num_of_batches=} {len(feat_matrix)=}')
 
-    prot_id_vec = cv_slice.get_encoded_test_prot_vec()
     #prot_vec_path = f'{dump_precursor}_prot_id_vec.npy'
     #prot_id_vec.dump(prot_vec_path)
     prot_vec_ref = ray.put(prot_id_vec)
@@ -2400,7 +2470,7 @@ def put_matrix_to_object_store(feat_matrix: np.ndarray, targets, prot_id_vec: np
         if len(batch) == 0:
             continue
         
-        y_batch = np.array(cv_slice.test_targets[batch_nr*batch_size:(batch_nr+1)*batch_size])
+        y_batch = np.array(targets[batch_nr*batch_size:(batch_nr+1)*batch_size])
 
         #batch_path = f'{dump_precursor}_X_{batch_nr}_test.npy'
         #batch.dump(batch_path)
