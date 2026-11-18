@@ -1813,14 +1813,12 @@ def mean_scores(scores_list):
         n_of_features = None
     else:
         n_of_features = mean(n_of_features_s)
-    if len(mean_spearmans) == 1:
-        mean_spear_repeat_std = mean_spearmans[0]
+    # A spread needs at least two values. Fewer happen when folds failed or their mean Spearman
+    # correlations were NaN, and with a single slice (--eval_dataset) and repeat_training = 1.
+    if len(mean_spearmans) < 2:
+        mean_spear_repeat_std = None
     else:
-        try:
-            mean_spear_repeat_std = statistics.stdev(mean_spearmans)
-        except AttributeError as e:
-            print(f'Error: {e=} {mean_spearmans=}')
-            mean_spear_repeat_std = None
+        mean_spear_repeat_std = statistics.stdev(mean_spearmans)
 
     scores_obj = Scores(mse = mean(mses), r2 = mean(r2s), corr = mean(corrs), acc = mean(accs), roc = mean(rocs),
                         precision = mean(precisions), recall = mean(recalls), f1 = mean(f1s), mcc = mean(mccs),

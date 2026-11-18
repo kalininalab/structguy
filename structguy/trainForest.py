@@ -38,7 +38,11 @@ from rmm.mr import PoolMemoryResource, CudaAsyncMemoryResource, set_current_devi
 from structguy import featureSelection, util
 from structman.base_utils.base_utils import pack, unpack, add_to_times, print_times, aggregate_times, deep_get_size_of, sizeof_fmt
 from structguy.support_classes import CrossValidationSlice, extmem_batch_bytes, select_columns_on_device
-from structguy.sampleSpace import DataSAIL_cv
+from structguy.sampleSpace import DataSAIL_cv, EvalDatasetSplit
+
+# The split objects that keep their packed slices in .slices and their inner splits in .subslice_refs,
+# as opposed to a plain dict of slices
+CV_SPLIT_TYPES = (DataSAIL_cv, EvalDatasetSplit)
 from structguy.feature_correlation import average_ranks, standardized
 from structguy.feature_interactions import ext_shap_interactions, interaction_pairs, write_interaction_file, interaction_folder
 import numpy
@@ -1319,6 +1323,21 @@ def double_booster(packed_slice_slice, proc_id, sub_share, config, filtered_feat
             f'Applied the correlation and feature impact filters of {proc_id} to the parent slice {cv_slice.name}: '
             f'{n_feats_before} -> {len(cv_slice.feature_names)} active features'
         )
+    # booster_2 only accepts its own features, in its own order. A DataSAIL sub slice starts with the features
+    # of its parent, so both are equal after the same filters. The inner splits of --eval_dataset are the
+    # DataSAIL folds, whose unusable feature filter ran on the fold and not on the full training set, so their
+    # features can differ from those of the parent. All stored chunks carry the columns of the raw feature
+    # matrix, so the parent slice can be scored with any feature set.
+    booster_features = list(slice_slice.feature_names)
+    if cv_slice.feature_names != booster_features:
+        if config.verbosity >= 3:
+            parent_features = set(cv_slice.feature_names)
+            config.logger.info(
+                f'Features of the parent slice {cv_slice.name} aligned to the second booster of {proc_id}: '
+                f'{len(parent_features - set(booster_features))} dropped, {len(set(booster_features) - parent_features)} added, '
+                f'{len(booster_features)} features'
+            )
+        cv_slice.feature_names = booster_features
     ta = add_to_times(times, ta) #12
 
     if config.verbosity >= 3:
@@ -1330,7 +1349,8 @@ def double_booster(packed_slice_slice, proc_id, sub_share, config, filtered_feat
     # Scored on the parent slice, with the filters of this sub-slice applied above
     feat_pos_dict, features = ray.get(raw_feature_matrix_store_id)
     if score_train:
-        train_refs, x_prot_vec = cv_slice.prepare_ext_mem_qdmatrix(config, feat_pos_dict, features)
+        # The sample weights (third value) only matter for the training, the train scores are unweighted
+        train_refs, x_prot_vec, _ = cv_slice.prepare_ext_mem_qdmatrix(config, feat_pos_dict, features)
         x_pred, x_true = predict_from_refs(booster_2, train_refs, extmem_batch_bytes(config), getattr(config, 'gpu_column_select', True))
         x_prot_vec = numpy.asarray(x_prot_vec)
 
@@ -1931,6 +1951,11 @@ def trainForest(
     if config.suppress_remote_forests:
         remote = False
 
+    # --eval_dataset: the candidates are judged by the evaluation dataset, a training error on all samples
+    # tells nothing about them and would cost a prediction over the full training set per inner split
+    if isinstance(cross_val_object, EvalDatasetSplit):
+        score_train = False
+
     if not cv_repeat and len(cross_val_object.feature_names) < 1:
         config.logger.info(f"Call of trainForest without features: {cross_val_object.name}")
         return None, zero_scores_obj, cross_val_object
@@ -1996,15 +2021,15 @@ def trainForest(
             if config.cv_counters is not None:
                 cv_counters = config.cv_counters
             else:
-                if remote:
-                    cv_counters = list(cross_val_object.keys())[0 : config.cv_hpo_limiter]
-                else:
+                if isinstance(cross_val_object, CV_SPLIT_TYPES):
                     cv_counters = list(cross_val_object.slices.keys())[0 : config.cv_hpo_limiter]
+                else:
+                    cv_counters = list(cross_val_object.keys())[0 : config.cv_hpo_limiter]
                 config.cv_counters = cv_counters
                 if config.verbosity >= 1:
                     config.logger.info(f"\nCross validation in HPO limited to: {cv_counters}\n")
         else:
-            if not isinstance(cross_val_object, DataSAIL_cv):
+            if not isinstance(cross_val_object, CV_SPLIT_TYPES):
                 cv_counters = cross_val_object.keys()
             else:
                 cv_counters = cross_val_object.slices.keys()
@@ -2045,7 +2070,7 @@ def trainForest(
                     first_cv_counter = cv_counter
                 
                 if remote:
-                    if isinstance(cross_val_object, DataSAIL_cv):
+                    if isinstance(cross_val_object, CV_SPLIT_TYPES):
                         cv_slice = cross_val_object.slices[cv_counter]
                     else:
                         cv_slice: CrossValidationSlice = cross_val_object[cv_counter]
