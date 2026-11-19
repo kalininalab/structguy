@@ -802,12 +802,14 @@ def evaluate_dataset(config: Config, preloaded_model=None):
             config.logger.info(f"Prot-wise mean pearson for all variants: {mean_pearson}")
             config.logger.info(f"Prot-wise mean spearman for all variants: {mean_comb_spearman}")
 
-    write_protein_wise_performances(
-        f"{config.outfolder}/protein_wise_results.tsv",
-        prot_wise_spearmans,
-        protein_info,
-        err_corrs
-    )
+    # Without target values (e.g. ClinVar labels via class_labels) there are no protein-wise results to write
+    if config.target_values is not None and prot_wise_spearmans is not None:
+        write_protein_wise_performances(
+            f"{config.outfolder}/protein_wise_results.tsv",
+            prot_wise_spearmans,
+            protein_info,
+            err_corrs
+        )
 
     if config.trace_decisions:
         for booster_index, (booster, extern_feature_names_list) in enumerate(booster_list):
