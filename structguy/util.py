@@ -1654,6 +1654,13 @@ def objective_function_criterium(config, scores, best_scores, feature_penalty = 
     obj_score = get_objective_score(config, scores, feature_penalty = feature_penalty)
     obj_best_score = get_objective_score(config, best_scores, feature_penalty = feature_penalty)
 
+    # A None or NaN objective score (e.g. every fold failed, or the mean Spearman correlation was NaN for every
+    # protein) is never better than anything, and anything with a score is better than it
+    if obj_score is None or obj_score != obj_score:
+        return False
+    if obj_best_score is None or obj_best_score != obj_best_score:
+        return True
+
     train_score = get_objective_score(config, scores.train_scores, feature_penalty=feature_penalty)
     best_train_score = get_objective_score(config, best_scores.train_scores, feature_penalty = feature_penalty)
 

@@ -93,6 +93,16 @@ class Parameter:
         return val
 
 
+def evaluation_failed(config, scores) -> bool:
+    """An evaluation without a value of the objective: folds that produced no model, or a None / NaN objective
+    score, e.g. a mean Spearman correlation that is NaN for every protein (--eval_dataset has a single slice,
+    so a single NaN leaves no value at all)."""
+    if getattr(scores, 'failed_folds', 0) > 0:
+        return True
+    obj_score = util.get_objective_score(config, scores, feature_penalty=config.feature_penalty)
+    return obj_score is None or obj_score != obj_score
+
+
 class HpoTrace:
     """Per-subspace diagnostics for one bayesian_optimisation call.
 
@@ -179,8 +189,9 @@ class HpoTrace:
                 self.gp_since_accept += 1
             if self.config.verbosity >= 1:
                 n_folds = getattr(scores, "failed_folds", 0)
+                reason = f"{n_folds} fold(s) without a model" if n_folds > 0 else "no objective score (None or NaN)"
                 self.config.logger.info(
-                    f"HPO result [{source}] FAILED: {n_folds} fold(s) without a model, score={cv_score} "
+                    f"HPO result [{source}] FAILED: {reason}, score={cv_score} "
                     f"is not used as a value of the objective"
                 )
             return source
@@ -1259,7 +1270,7 @@ def bayesian_optimisation(
                 config.logger.info(f"Bayesian optimization, iteration: {n}")
                 config.logger.info(f"Objective score: {cv_score}, unpenalized: {scores.objective_value(config)} {interrupted=}")
 
-            failed = getattr(scores, 'failed_folds', 0) > 0
+            failed = (not interrupted) and evaluation_failed(config, scores)
             trace.record_result(next_sample, cv_score, interrupted=interrupted, scores=scores, failed=failed)
 
             previous_best = util.get_objective_score(config, best_scores, feature_penalty=config.feature_penalty)
@@ -1535,7 +1546,7 @@ def bayesian_optimisation(
                     counts[i] += 1
                     config.logger.info(f"Objective score: {cv_score}, unpenalized: {scores.objective_value(config)} {interrupted=}")
 
-                failed = getattr(scores, 'failed_folds', 0) > 0
+                failed = (not interrupted) and evaluation_failed(config, scores)
                 trace.record_result(next_sample, cv_score, interrupted=interrupted, scores=scores, failed=failed)
                 # Failed and interrupted candidates end early, they would shrink the guards
                 if not failed and not interrupted:
@@ -2464,8 +2475,8 @@ def random_start(
             continue
 
         obj_sc = util.get_objective_score(config, scores, feature_penalty=config.feature_penalty)
-        if getattr(scores, 'failed_folds', 0) > 0:
-            config.logger.info(f"Random start round {n + 1} FAILED: {scores.failed_folds} fold(s) without a model, score={obj_sc}")
+        if evaluation_failed(config, scores):
+            config.logger.info(f"Random start round {n + 1} FAILED: {getattr(scores, 'failed_folds', 0)} fold(s) without a model, score={obj_sc}")
             continue
         if util.objective_function_criterium(config, scores, best_scores, feature_penalty=config.feature_penalty):
             best_scores = scores
