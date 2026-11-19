@@ -372,10 +372,14 @@ def createTrainingSet(
             packed_samples = f.read()
             f.close()
             bu_slotmask = samples.deactivate_slot_mask()
-            try:
-                samples = unpack(packed_samples)
-            except zstd.Error:
+            # SampleSpace.dump falls back to pickle when msgpack cannot pack (e.g. > 4 GB), so read those as pickle
+            if packed_samples[:2] == b'\x80\x04' or packed_samples[:2] == b'\x80\x05':
                 samples = pickle.loads(packed_samples)
+            else:
+                try:
+                    samples = unpack(packed_samples)
+                except zstd.Error:
+                    samples = pickle.loads(packed_samples)
             samples.reactivate_slot_mask(bu_slotmask)
             config.n_of_features = len(samples.feature_names)
             if isinstance(samples.raw_feature_matrix, tuple):
