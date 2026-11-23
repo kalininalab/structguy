@@ -1,4 +1,40 @@
 # StructGuy
+
+## Release legacy-oct12-v1
+This branch (`legacy_oct12`, StructGuy 1.0.2) is the StructGuy part of the joined release `legacy-oct12-v1`: the code
+state of 12 October 2026, made compatible with the current StructMAn output and libraries, without any later feature or
+model changes. See [CHANGELOG.md](CHANGELOG.md) for what differs from that state. The same tag marks the matching commits
+in the three repositories:
+
+| Repository | Tag | Content |
+|---|---|---|
+| [StructMAn](https://github.com/kalininalab/StructMAn) | `legacy-oct12-v1` | StructMAn 3.0.0 (also tagged `3.0.0`) |
+| [structguy](https://github.com/kalininalab/structguy) | `legacy-oct12-v1` | StructGuy 1.0.2 (this branch) |
+| [StructGuy_evaluation](https://github.com/kalininalab/StructGuy_evaluation) | `legacy-oct12-v1` | Configurations, scripts and results of the legacy benchmarks |
+
+Install StructMAn from the public repository [kalininalab/StructMAn](https://github.com/kalininalab/StructMAn) at the tag
+first, then StructGuy at the tag into the same environment (steps below, with `git checkout legacy-oct12-v1` after cloning
+each repository). The trained model `StructGuy_trained_on_goldstandard_strict_v5_2_df_legacy_ot.dump` is attached
+to the GitHub release of this tag. The runs of this release used Python 3.12 with numpy 2.4.6, xgboost 3.4.1 (built with
+RMM support, `install_xgboost_rmm.sh`), ray 2.60.0, scikit-learn 1.5.0, shap 0.48.0 and DataSAIL 1.3.0; the complete
+environment is listed in [release/legacy-oct12-v1_conda_env.txt](release/legacy-oct12-v1_conda_env.txt).
+
+The legacy model was trained and applied with these calls (GPU, the hyperparameters from
+`StructGuy_evaluation/configs_and_parameters/hp_for_ptt_xgb.conf`):
+```
+structguy generate_features -i [name_of_dataset.structguy_project.conf] -n [number of threads]
+structguy build_model -i [goldstandard.structguy_project.conf] --nocv --nohpo --gpu 1 --extmem --vram 0.7 --slice_by_slice --hp [hp_for_ptt_xgb.conf]
+structguy predict -i [name_of_dataset.structguy_project.conf] -m [model.dump] -n 64 --gpu 1
+```
+* `--gpu 1` Trains and predicts on one GPU.
+* `--extmem` Builds XGBoost's training matrix as an external-memory QuantileDMatrix.
+* `--vram 0.7` Fraction of the GPU memory StructGuy may use.
+* `--slice_by_slice` Trains the boosters of the model one after the other, each with the full GPU share, instead of in parallel.
+* `--hp` Hyperparameter file; keys unknown to this version are ignored.
+
+StructGuy_evaluation (tag `legacy-oct12-v1`, `README.md`, section *Legacy release*) has the project configurations and
+run scripts of all legacy benchmarks.
+
 ## Installation
 >[!WARNING]
 >StructGuy is designed for the application on high performance computing machines. The installation includes the download of UniRef50 and UniRef90 and the calculation of their search index tables with MMseqs2 requires **1 Tb of disc space and 800 Gb of memory**. StructGuy can still be installed on regular computers that can provide the disc space, however we do not suggest to run a full model training.  
