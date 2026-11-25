@@ -17,3 +17,7 @@ MSA/testMI.py
 !MSA/psic/
 MSA/psic/*
 !MSA/psic/psic_wrapper.py
+
+# Build artefacts of pip install .
+build/
+*.egg-info/

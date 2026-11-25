@@ -1,0 +1,20 @@
+# A bare Linux distribution with only the prerequisites of the StructMAn installer and a normal user, to test the
+# StructMAn + StructGuy installation the way a new user runs it (containers/run_matrix.sh). Same image as the
+# installer test rig of StructMAn.
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+
+COPY os_prereqs.sh /tmp/os_prereqs.sh
+RUN sh /tmp/os_prereqs.sh && rm /tmp/os_prereqs.sh
+
+# find is used by container_test.sh only (missing from Rocky 8 minimal).
+RUN if ! command -v find >/dev/null; then dnf install -y findutils && dnf clean all; fi
+
+# A fixed UID, so the shared package cache volume stays writable across images; ubuntu:24.04 already
+# has a user (ubuntu) with UID 1000.
+RUN existing=$(getent passwd 1000 | cut -d: -f1); \
+    if [ -n "$existing" ]; then userdel "$existing" && rm -rf "/home/$existing"; fi; \
+    useradd -m -u 1000 -s /bin/bash tester
+USER tester
+WORKDIR /home/tester
+RUN mkdir -p /home/tester/cache

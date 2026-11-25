@@ -20,6 +20,20 @@ code read the current StructMAn output and run with the current libraries:
 - Ray is started explicitly before feature generation, because structman disables Ray's auto-init (3a4273e)
 - Prediction on datasets without target values (ProteinGym ClinVar) no longer crashes when writing the protein-wise
   results (6d50d6d)
+- Installation, so that a fresh install gives the environment of the release runs:
+  - `setup.py`: numpy is no longer pinned to 1.26.4 (that pin downgraded the numpy 2 of StructMAn), scikit-learn,
+    shap, xgboost, rmm-cu12 and biopython (1.85; `Bio.Align.Applications` is gone in 1.86) are pinned to the versions of
+    the runs, `requests` and `ray[train]` (2.60.0; `structguy_main` imports `ray.train`) are declared
+  - `install.sh`: installs cupy 13.6 (imported by the GPU code but missing before), DataSAIL 1.3.0 (was 1.2.1), the
+    compilers, make and git for PSIC and the xgboost build; finds the StructGuy package and the Python version itself;
+    new option `-D` to skip the search databases and `-a` for the CUDA architectures; the StructMAn check tested the
+    wrong variable
+  - `install_xgboost_rmm.sh`: builds xgboost v3.4.1 against CUDA 12.9 and RMM 26.02 (option `-t`, was the newest
+    upstream release and any CUDA version); the fallback CUDA architectures include the V100 (sm_70)
+  - `containers/run_matrix.sh`: installation test in bare Linux containers with one GPU, ending with a prediction that
+    is compared to the released one
+  - `containers/Containerfile.release`, `containers/build_release_image.sh`: the pre-installed container image of the
+    Zenodo record (Ubuntu 24.04, StructMAn and StructGuy of this release, without the search databases)
 
 Not included, on purpose: everything after 646d85f that changes features or the model, e.g. structural-alignment MSAs,
 the interaction-profile (IP) and expanded features, structural DCA, mutant-model features, the newer feature filters, the
@@ -32,6 +46,9 @@ code does not know (for example `local_features_N` and `feat_impact_z`) are igno
   GEMME in dotless folders for ProteinGym ClinVar (`datasets/ProteinGym_ClinVar/Output/pg_clinvar_legacy/gemme_rerun`).
 - `ray_init(stop_existing=True)` of StructMAn calls `ray stop`, which kills every other Ray job of the same user on the
   machine. Never run two StructGuy jobs on one machine at the same time.
+- `structguy predict` with `target_values` in the project configuration but without `Path_to_multi_savs_table` stops
+  without output and with exit code 0 at the first variant that has no target value (e.g. a synonymous one). Give a
+  multi-SAV table (its header is enough), as the configurations of StructGuy_evaluation do.
 - StructMAn merges input entries with identical sequences (see the StructMAn changelog of this release). For ProteinGym
   this concerns 54 of the 217 assays; StructGuy_evaluation predicts and benchmarks them from a table split into one entry
   per assay.

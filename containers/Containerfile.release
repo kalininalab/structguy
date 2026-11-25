@@ -1,0 +1,39 @@
+# Image with StructMAn and StructGuy installed by their installers, without the UniRef search databases: runs
+# StructMAn, and StructGuy training and prediction from feature tables (structguy build_model / predict with --gpu 1).
+# Built by containers/build_release_image.sh; xgboost is built for the CUDA architectures 70;75;80;86;89;90.
+FROM docker.io/library/ubuntu:24.04
+SHELL ["/bin/bash", "-c"]
+
+COPY os_prereqs.sh /tmp/os_prereqs.sh
+RUN sh /tmp/os_prereqs.sh && rm /tmp/os_prereqs.sh
+
+RUN existing=$(getent passwd 1000 | cut -d: -f1); \
+    if [ -n "$existing" ]; then userdel "$existing" && rm -rf "/home/$existing"; fi; \
+    useradd -m -u 1000 -s /bin/bash structguy
+COPY --chown=1000:1000 structman /home/structguy/src/StructMAn
+
+USER structguy
+WORKDIR /home/structguy
+RUN cd src/StructMAn \
+    && STRUCTMAN_INSTALL_LOG=/home/structguy/structman_install.log ./install.sh -y \
+    || { tail -n 60 /home/structguy/structman_install.log; exit 1; }
+# StructGuy after StructMAn, so a change of StructGuy does not rebuild the StructMAn layer
+COPY --chown=1000:1000 structguy /home/structguy/src/structguy
+RUN source ~/miniforge3/etc/profile.d/conda.sh && conda activate base && cd src/structguy \
+    && { ./install.sh -e structman -D -v > /home/structguy/structguy_install.log 2>&1 \
+         || { tail -n 80 /home/structguy/structguy_install.log; exit 1; }; }
+# Package caches out; the installation readable and the storage folders writable for any user ID (docker run -u ...)
+RUN source ~/miniforge3/etc/profile.d/conda.sh && conda clean -afy \
+    && rm -rf ~/.cache \
+    && chmod 755 ~ \
+    && chmod -R a+rwX ~/miniforge3/envs/structman/share
+
+COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+
+LABEL org.opencontainers.image.title="StructGuy legacy-oct12-v1" \
+      org.opencontainers.image.description="StructMAn 3.0.0 and StructGuy 1.0.2 (release legacy-oct12-v1), without UniRef" \
+      org.opencontainers.image.source="https://github.com/kalininalab/structguy/tree/legacy-oct12-v1" \
+      org.opencontainers.image.version="legacy-oct12-v1"
+ENV HOME=/home/structguy
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["bash"]

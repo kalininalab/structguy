@@ -8,11 +8,16 @@
 # unless xgboost is built this way locally.
 #
 # Individually callable, e.g.:
-#   ./install_xgboost_rmm.sh -e structman_minnie
+#   ./install_xgboost_rmm.sh -e structman_minnie [-t v3.4.1] [-a "75;80"] [-v]
 #
-# Requires a conda env that already has a CUDA toolkit (>=12.9, matching
-# upstream xgboost's current minimum) and librmm installed, e.g. via:
-#   mamba install -c rapidsai -c conda-forge -c nvidia "cuda-toolkit>=12.9" librmm
+#   -e  conda environment to install into (default: the active one)
+#   -t  xgboost release tag to build (default: v3.4.1, the version of release
+#       legacy-oct12-v1; "latest" builds the newest release)
+#   -a  CUDA architectures (default: the GPU of this machine, or a fixed set)
+#
+# Installs the CUDA toolkit 12.9 and librmm 26.02 (the versions of release
+# legacy-oct12-v1) into the environment with mamba, and needs git and a C++
+# compiler there (install.sh installs both).
 
 # Absolute path to this script.
 SCRIPT=$(readlink -f "$0")
@@ -22,14 +27,16 @@ SCRIPTPATH=$(dirname "$SCRIPT")
 #Init default arguments
 env_name=""
 cuda_archs="native"
+xgboost_tag="v3.4.1"
 verbose=false
 
 #Parse arguments
-while getopts e:a:v flag
+while getopts e:a:t:v flag
 do
     case "${flag}" in
         e) env_name=${OPTARG};;
         a) cuda_archs=${OPTARG};;
+        t) xgboost_tag=${OPTARG};;
         v) verbose=true;;
     esac
 done
@@ -95,7 +102,7 @@ then
 fi
 
 run_logged "$build_temp_folder/deps_install.log" \
-    mamba install -y -c rapidsai -c conda-forge -c nvidia "cuda-toolkit>=12.9" librmm
+    mamba install -y -c rapidsai -c conda-forge -c nvidia "cuda-version=12.9" "cuda-toolkit=12.9" "librmm=26.02"
 if [ $? -ne 0 ]
 then
     echo "Installing cuda-toolkit/librmm failed, aborting."
@@ -133,13 +140,22 @@ then
     exit 1
 fi
 
-#Determine the newest stable xgboost release tag
-echo "Looking up newest xgboost release tag ..."
-xgboost_tag=$(git ls-remote --tags --refs https://github.com/dmlc/xgboost.git \
-    | awk -F'refs/tags/' '{print $2}' \
-    | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-post[0-9]+)?$' \
-    | sort -V \
-    | tail -1)
+if ! command -v git >/dev/null 2>&1
+then
+    echo "git not found in the environment, aborting (mamba install -c conda-forge git)."
+    exit 1
+fi
+
+#Determine the newest stable xgboost release tag, if asked for
+if [ "$xgboost_tag" = "latest" ]
+then
+    echo "Looking up newest xgboost release tag ..."
+    xgboost_tag=$(git ls-remote --tags --refs https://github.com/dmlc/xgboost.git \
+        | awk -F'refs/tags/' '{print $2}' \
+        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-post[0-9]+)?$' \
+        | sort -V \
+        | tail -1)
+fi
 
 if [ -z "$xgboost_tag" ]
 then
@@ -165,9 +181,9 @@ fi
 if [ "$cuda_archs" = "native" ] && ! (command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L 2>/dev/null | grep -q "GPU")
 then
     echo "No GPU visible on this build host, cannot use CMAKE_CUDA_ARCHITECTURES=native."
-    echo "Falling back to a fixed set of common architectures (75;80;86;89;90)."
+    echo "Falling back to a fixed set of common architectures (70;75;80;86;89;90)."
     echo "Pass -a <archs> to target something else, e.g. if building on a login node for a different GPU generation."
-    cuda_archs="75;80;86;89;90"
+    cuda_archs="70;75;80;86;89;90"
 fi
 
 #xgboost's RMM plugin source is only tested by upstream against the
@@ -190,6 +206,16 @@ then
 EOF
 fi
 
+#librmm's CMake config needs rapids_logger. When the pip wheel rapids-logger
+#(a dependency of rmm-cu12) is installed first, conda counts it as installed
+#and does not add the conda package with the config under $CONDA_PREFIX/lib/cmake,
+#so also search the config the wheel ships in site-packages.
+cmake_prefix_path="$CONDA_PREFIX"
+while IFS= read -r config_file
+do
+    cmake_prefix_path="$cmake_prefix_path;$(dirname "$(dirname "$(dirname "$(dirname "$config_file")")")")"
+done < <(find "$CONDA_PREFIX/lib" -path "*site-packages/rapids_logger/*" -name "rapids_logger-config.cmake" 2>/dev/null)
+
 pushd "$build_temp_folder/xgboost" >/dev/null
 
 echo "Configuring xgboost build (USE_CUDA=ON, PLUGIN_RMM=ON, CMAKE_CUDA_ARCHITECTURES=$cuda_archs) ..."
@@ -198,7 +224,7 @@ run_logged "$build_temp_folder/configure.log" \
         -DUSE_CUDA=ON \
         -DPLUGIN_RMM=ON \
         -DCMAKE_CUDA_ARCHITECTURES="$cuda_archs" \
-        -DCMAKE_PREFIX_PATH="$CONDA_PREFIX" \
+        -DCMAKE_PREFIX_PATH="$cmake_prefix_path" \
         -DCMAKE_CUDA_FLAGS="-I$rmm_compat_include" \
         -DCMAKE_CXX_FLAGS="-I$rmm_compat_include" \
         -DCMAKE_BUILD_TYPE=Release

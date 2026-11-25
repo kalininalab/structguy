@@ -38,15 +38,22 @@ setup(
     #setup_requires=['setuptools_scm'],
     include_package_data=True,
     install_requires=[
-        "scikit-learn>=1.5.0",
-        "numpy==1.26.4",
-        "xgboost>=3.4.1",
+        # Versions of release legacy-oct12-v1 (release/legacy-oct12-v1_conda_env.txt). numpy, pandas, ray, numba
+        # and scipy come with StructMAn. cupy is installed with conda by install.sh (conda-forge cupy 13.6 on the
+        # conda CUDA 12.9 libraries), and xgboost is replaced by the RMM build of install_xgboost_rmm.sh.
+        "scikit-learn==1.5.0",
+        "numpy>=2.0",
+        "xgboost==3.4.1",
         "fgclustering==2.0.2",
-        "shap>=0.48.0",
+        "shap==0.48.0",
         "supertree==0.5.5",
         "matplotlib==3.10.6",
-        #'cupy-cuda12x>=12',
-        'rmm-cu12>=25.12.0'
+        "requests",
+        # structguy_main imports ray.train, which needs the train extras (fsspec, pyarrow, pydantic, ...)
+        "ray[train]==2.60.0",
+        # Bio.Align.Applications (msa.py) is gone in biopython 1.86
+        "biopython==1.85",
+        "rmm-cu12==26.2.*"
     ],
 
     package_data = {
