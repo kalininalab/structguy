@@ -1032,10 +1032,12 @@ class SampleSpace(Slotted_obj):
                     feat_id = feat_id_dict[feat_name]
                     old_encoded_value = test_feature_matrix[sample_id][feat_id]
                     decoded_value = self.features[feat_name].category_backmap[old_encoded_value]
+                    # Bug fix ported from 75bb5ec: a category the model was not trained with becomes a missing value,
+                    # so the trees take their default direction; a new code past the trained ones sent it down
+                    # arbitrary branches (71% of the ProteinGym rows have an unseen structural_classification)
                     if decoded_value not in extern_features[feat_name].category_map:
-                        extern_features[feat_name].category_map[decoded_value] = extern_features[feat_name].category_counter
-                        extern_features[feat_name].category_backmap[extern_features[feat_name].category_counter] = decoded_value
-                        extern_features[feat_name].category_counter += 1
+                        test_feature_matrix[sample_id][feat_id] = None
+                        continue
                     new_encoded_value = extern_features[feat_name].category_map[decoded_value]
                     test_feature_matrix[sample_id][feat_id] = new_encoded_value
             else:
