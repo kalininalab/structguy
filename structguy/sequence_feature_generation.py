@@ -42,27 +42,29 @@ def initFeatures(config, samples):
         dbs.append((db_id, "GPW"))
 
     for db_name, feature_name_tag in dbs:
-        samples.addFeature(f"Wildtype AA rate {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"Mutant AA rate {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
-        samples.addFeature(f"Wildtype AA rate gapless {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"Mutant AA rate gapless {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
-        samples.addFeature(f"MSA allel freq {feature_name_tag} {db_name}", "real", group="evolutionary")
+        # The structural-alignment MSA comes from StructMAn's structure alignments: structural features
+        group = "structural conservation" if db_name == STRUCTURAL_ALIGNMENT_ID else "evolutionary"
+        samples.addFeature(f"Wildtype AA rate {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"Mutant AA rate {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
+        samples.addFeature(f"Wildtype AA rate gapless {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"Mutant AA rate gapless {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
+        samples.addFeature(f"MSA allel freq {feature_name_tag} {db_name}", "real", group=group)
 
-        samples.addFeature(f"Other mutant AA rate {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
-        samples.addFeature(f"Other mutant AA rate gapless {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
-        samples.addFeature(f"PSIC wildtype AA {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"PSIC mutant AA {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
-        samples.addFeature(f"dPSIC {feature_name_tag} {db_name}", "real", group="evolutionary", mutation_specific=True)
+        samples.addFeature(f"Other mutant AA rate {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
+        samples.addFeature(f"Other mutant AA rate gapless {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
+        samples.addFeature(f"PSIC wildtype AA {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"PSIC mutant AA {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
+        samples.addFeature(f"dPSIC {feature_name_tag} {db_name}", "real", group=group, mutation_specific=True)
 
-        samples.addFeature(f"Positional median dPSIC {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"Window median dPSIC {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"Protein median dPSIC {feature_name_tag} {db_name}", "real", group="evolutionary")
+        samples.addFeature(f"Positional median dPSIC {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"Window median dPSIC {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"Protein median dPSIC {feature_name_tag} {db_name}", "real", group=group)
 
-        samples.addFeature(f"gemme_evolInd {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"gemme_evolEpi {feature_name_tag} {db_name}", "real", group="evolutionary")
-        samples.addFeature(f"gemme_evolCombi {feature_name_tag} {db_name}", "real", group="evolutionary")
+        samples.addFeature(f"gemme_evolInd {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"gemme_evolEpi {feature_name_tag} {db_name}", "real", group=group)
+        samples.addFeature(f"gemme_evolCombi {feature_name_tag} {db_name}", "real", group=group)
 
-        samples.addFeature(f"MSA depth {feature_name_tag} {db_name}", "integer", group="evolutionary")
+        samples.addFeature(f"MSA depth {feature_name_tag} {db_name}", "integer", group=group)
 
     samples.addFeature("Sequence Position Number", "integer", group="amino acid properties")
     samples.addFeature("Relative Sequence Position", "real", group="amino acid properties")
@@ -713,8 +715,35 @@ def clean_msa(msa_page, overwrite = False):
 
     return ''.join(outlines)
 
+def stage_dotless_gemme_input(msa_folder_path, msa_path):
+    """GEMME writes all-zero scores for inputs whose path contains a dot (e.g. RefSeq IDs like NP_000049.2).
+
+    Copies such an input to a dotless folder of the same depth in the msa folder (<prot>__gemme_dotless/...) and
+    returns (dotless msa path, original subfolder); (msa_path, None) for an input without a dot.
+    """
+    subfolder, msaf = msa_path.rsplit('/', 1)
+    if '.' not in subfolder and '.' not in msaf[:-len('.fasta')]:
+        return msa_path, None
+    parts = subfolder.split('/')
+    stage_subfolder = '/'.join([f'{parts[0].replace(".", "_")}__gemme_dotless'] + [part.replace('.', '_') for part in parts[1:]])
+    stage_msaf = f'{msaf[:-len(".fasta")].replace(".", "_")}.fasta'
+    os.makedirs(f'{msa_folder_path}/{stage_subfolder}', exist_ok=True)
+    shutil.copyfile(f'{msa_folder_path}/{msa_path}', f'{msa_folder_path}/{stage_subfolder}/{stage_msaf}')
+    return f'{stage_subfolder}/{stage_msaf}', subfolder
+
+
+def unstage_dotless_gemme_output(msa_folder_path, stage_path, subfolder):
+    """Moves the GEMME output of a dotless copy (stage_dotless_gemme_input) into the original folder."""
+    stage_subfolder, stage_msaf = stage_path.rsplit('/', 1)
+    for fn in os.listdir(f'{msa_folder_path}/{stage_subfolder}'):
+        if fn != stage_msaf:
+            os.replace(f'{msa_folder_path}/{stage_subfolder}/{fn}', f'{msa_folder_path}/{subfolder}/{fn}')
+    shutil.rmtree(f'{msa_folder_path}/{stage_subfolder.split("/")[0]}', ignore_errors=True)
+
+
 def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1):
     lines = []
+    staged = []
     for msa_path in chunk:
         if clean:
             f = open(f'{msa_folder_path}/{msa_path}', 'r')
@@ -726,6 +755,10 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
             f = open(f'{msa_folder_path}/{msa_path}', 'w')
             f.write(msa)
             f.close()
+
+        msa_path, original_subfolder = stage_dotless_gemme_input(msa_folder_path, msa_path)
+        if original_subfolder is not None:
+            staged.append((msa_path, original_subfolder))
 
         subfolder, msaf = msa_path.rsplit('/',1)
         lines.append(f'cd "{subfolder}"\n')
@@ -754,6 +787,9 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
 
     p = subprocess.Popen(cmds, shell=True, cwd=msa_folder_path)
     p.wait()
+
+    for stage_path, subfolder in staged:
+        unstage_dotless_gemme_output(msa_folder_path, stage_path, subfolder)
 
 @ray.remote
 def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope):
@@ -1023,6 +1059,191 @@ def gpw_pipeline(config, samples: SampleSpace):
     ray.get(proc_ids)
 
     return gpw_map, prot_id_back_map
+
+# Structural-alignment MSA, ported from d8c0a77 (with the parser fixes of later commits): StructMAn's structure
+# alignments of a protein (--fetch_alignments, StructMAn 3.0.0) as a third stacked alignment next to gpw_distant and
+# gpw_close, featurized like them (the '... MSA structural' features).
+STRUCTURAL_ALIGNMENT_ID = 'structural'
+
+
+def parse_structman_alignment(path: str) -> tuple[list[str], str, list[tuple[str, str]]]:
+    """Parse one alignment file of StructMAn's --fetch_alignments output.
+
+    The file is a query anchored matrix (see structman/lib/output/alignments.py): one
+    column per sequence position, a <query> row with AA:SimpleClass cells and one row per
+    structure with AA:ResNr:SimpleClass:Recommended cells or '-'. The non-redundant
+    variant (.nr.tsv) has an extra Cluster_Size column before the positions.
+
+    Returns (candidate input ids, query sequence, rows), where rows are (label, aligned sequence)
+    with one character per query position. Rows without any aligned residue are dropped
+    and rows with identical aligned sequences (chains of a homomer, duplicate models) are
+    kept once, at their first occurrence; StructMAn orders the rows by recommended
+    residues and coverage, so that is the best of them.
+    """
+    input_ids: list[str] = []
+    query_seq = None
+    rows: list[tuple[str, str]] = []
+    seen_seqs = set()
+    seen_labels: dict[str, int] = {}
+    # Structure, Seq_Id, Coverage (+ Cluster_Size); set from the header row
+    n_meta_columns = 3
+
+    with open(path, 'r') as f:
+        for line in f:
+            line = line.rstrip('\n')
+            if len(line) == 0:
+                continue
+            if line[0] == '#':
+                for field in line[1:].strip().split('\t'):
+                    if field.startswith('Protein:'):
+                        input_ids.append(field[len('Protein:'):].strip())
+                    elif field.startswith('Input ID:'):
+                        # StructMAn joins the input ids with ',', which can also be part
+                        # of an id, so every contiguous join of the pieces is a candidate.
+                        # The caller keeps the ones that are protein ids of the samples.
+                        pieces = field[len('Input ID:'):].strip().split(',')
+                        for a in range(len(pieces)):
+                            for b in range(a + 1, len(pieces) + 1):
+                                input_ids.append(','.join(pieces[a:b]))
+                input_ids = list(dict.fromkeys(i for i in input_ids if i != ''))
+                continue
+
+            fields = line.split('\t')
+            label = fields[0]
+            if label == 'Structure':
+                # The position columns are numbered from 1
+                n_meta_columns = fields.index('1') if '1' in fields else len(fields)
+                continue
+
+            aligned = ''.join('-' if cell == '-' else cell.split(':')[0] for cell in fields[n_meta_columns:])
+
+            if label == '<query>':
+                query_seq = aligned
+                continue
+
+            if aligned.count('-') == len(aligned) or aligned in seen_seqs:
+                continue
+            seen_seqs.add(aligned)
+
+            if label in seen_labels:
+                seen_labels[label] += 1
+                label = f'{label}_{seen_labels[label]}'
+            else:
+                seen_labels[label] = 1
+            rows.append((label, aligned))
+
+    return input_ids, query_seq, rows
+
+
+def structural_alignment_pipeline(config, samples: SampleSpace) -> dict[str, dict[str, str]]:
+    """Turn StructMAn's structure alignments into the 'structural' stacked alignment.
+
+    Takes the non-redundant matrix (<protein>.nr.tsv, one row per redundancy cluster) of
+    every protein and falls back to the full one (<protein>.tsv) for proteins without one.
+    Writes one query anchored fasta per protein into the msa folder, with the same
+    layout as the gpw alignments (<msa_folder>/<prot>/structural/<prot>_structural.fasta),
+    and computes its PSIC profile and GEMME predictions, so calcSeqFeat can featurize it
+    like the other stacked alignments. Waits for the PSIC and GEMME jobs.
+    """
+    struct_map: dict[str, dict[str, str]] = {}
+    alignment_folder = config.path_to_structman_alignments
+    if alignment_folder is None or not os.path.isdir(alignment_folder):
+        config.logger.info(f'No StructMAn alignments folder found: {alignment_folder}')
+        return struct_map
+
+    seq_list_id = STRUCTURAL_ALIGNMENT_ID
+    psic_jobs = []
+    current_job = 0
+    gemme_chunks = []
+    current_chunk = 0
+    n_skipped = 0
+
+    alignment_files = set(os.listdir(alignment_folder))
+    full_files = sorted(fn for fn in alignment_files if fn.endswith('.tsv') and not fn.endswith('.nr.tsv'))
+    n_nr = 0
+
+    for full_fn in full_files:
+        fn = f'{full_fn[:-len(".tsv")]}.nr.tsv'
+        if fn in alignment_files:
+            n_nr += 1
+        else:
+            fn = full_fn
+        input_ids, query_seq, rows = parse_structman_alignment(f'{alignment_folder}/{fn}')
+
+        if query_seq is None or len(rows) == 0:
+            if config.verbosity >= 2:
+                config.logger.info(f'Skipped structure alignment {fn}: {query_seq is None=} {len(rows)=}')
+            n_skipped += 1
+            continue
+
+        for prot_id in input_ids:
+            if prot_id not in samples.sequence_map:
+                continue
+            if samples.sequence_map[prot_id][0] != query_seq:
+                config.logger.info(f'Skipped structure alignment {fn} for {prot_id}: query sequence differs from the sample sequence')
+                n_skipped += 1
+                continue
+
+            cl_prot_id = clean_prot_id(prot_id)
+            sub_folder = f'{config.msa_folder_path}/{cl_prot_id}/{seq_list_id}'
+            if not os.path.isdir(sub_folder):
+                os.makedirs(sub_folder)
+
+            target_file = f'{sub_folder}/{cl_prot_id}_{seq_list_id}.fasta'
+            psic_file = f'{sub_folder}/{cl_prot_id}_{seq_list_id}.psic'
+
+            # The query goes first, parseMsaFasta takes the first entry as the seed
+            lines = [f'>{cl_prot_id}\n{query_seq}\n']
+            for label, aligned in rows:
+                lines.append(f'>{label}\n{aligned}\n')
+            fasta = ''.join(lines)
+
+            if os.path.exists(target_file) and not config.overwrite:
+                with open(target_file, 'r') as f:
+                    if f.read() != fasta:
+                        # Written from another alignment (e.g. the full instead of the
+                        # non-redundant one): everything in the folder is derived from it.
+                        shutil.rmtree(sub_folder)
+                        os.makedirs(sub_folder)
+            if not os.path.exists(target_file) or config.overwrite:
+                with open(target_file, 'w') as f:
+                    f.write(fasta)
+
+            check_psic_file(psic_file)
+            if not os.path.isfile(psic_file) or config.overwrite:
+                if len(psic_jobs) == current_job:
+                    psic_jobs.append([])
+                psic_jobs[current_job].append((target_file, psic_file))
+                current_job += 1
+                if current_job >= config.proc_n:
+                    current_job = 0
+
+            has_gemme = any(fi.endswith('.txt') and fi.count('normPred') > 0 for fi in os.listdir(sub_folder))
+            if not has_gemme or config.overwrite:
+                if len(gemme_chunks) == current_chunk:
+                    gemme_chunks.append([])
+                gemme_chunks[current_chunk].append(f'{cl_prot_id}/{seq_list_id}/{cl_prot_id}_{seq_list_id}.fasta')
+                current_chunk += 1
+                if current_chunk >= config.proc_n:
+                    current_chunk = 0
+
+            struct_map[cl_prot_id] = {seq_list_id: target_file}
+
+    config.logger.info(
+        f'Structural alignments: {len(struct_map)} proteins ({n_nr} non-redundant, '
+        f'{len(full_files) - n_nr} full alignments without a non-redundant one), {n_skipped} skipped, '
+        f'{sum(len(j) for j in psic_jobs)} PSIC and {sum(len(c) for c in gemme_chunks)} GEMME jobs'
+    )
+
+    config_store = ray.put(config)
+    proc_ids = [para_psic.remote(package, config_store) for package in psic_jobs]
+    # Own names for the GEMME scripts in the msa folder: the GEMME jobs of gpw_pipeline may still run
+    proc_ids += [para_gemme.remote(chunk, config.msa_folder_path, f'{seq_list_id}_{proc_id}', config.overwrite, False, 2)
+                 for proc_id, chunk in enumerate(gemme_chunks)]
+    # Waited for, unlike in gpw_pipeline: the GEMME output is parsed right after the sequence features are calculated
+    ray.get(proc_ids)
+
+    return struct_map
 
 def afdb_msa_pipeline(config, samples: SampleSpace):
     msa_map = {}
@@ -1797,13 +2018,21 @@ def getSequenceFeatures(config, samples, n_of_processes=6, update_mode=False):
     
     #config.msa_dbs = ['smsa']
     config.msa_dbs = ['gpw_distant', 'gpw_close']
+    if config.path_to_structman_alignments is not None:
+        config.msa_dbs.append(STRUCTURAL_ALIGNMENT_ID)
     config.gpw_dbs = []
     initFeatures(config, samples)
     #msa_map, gpw_map = local_ali_pipeline(config, samples, n_of_processes=n_of_processes, update_mode=update_mode)
 
     #msa_map, prot_id_back_map = afdb_msa_pipeline(config, samples)
     msa_map, prot_id_back_map = gpw_pipeline(config, samples)
-    
+
+    if STRUCTURAL_ALIGNMENT_ID in config.msa_dbs:
+        for prot_key, db_paths in structural_alignment_pipeline(config, samples).items():
+            if prot_key not in msa_map:
+                msa_map[prot_key] = {}
+            msa_map[prot_key].update(db_paths)
+
     gpw_map = {}
 
     packages = []

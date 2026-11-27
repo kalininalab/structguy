@@ -193,6 +193,10 @@ def parseLines(
                 #config.logger.info(f"{sample_id=} {pos=} {feat_name=} {feat_cat=}")
                 if feat_cat != 'evolutionary' and feat_cat != 'amino acid properties':
                     continue
+                # The structural-alignment MSA features are 'structural conservation' (categorize_feat_by_name); the
+                # explicit check keeps them out even when a table assigns them another group
+                if feat_name.endswith(' MSA structural'):
+                    continue
 
             if no_evo_structural_feature_filter:
                 feat_cat = feat.group

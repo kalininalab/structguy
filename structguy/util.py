@@ -21,6 +21,9 @@ from structman.base_utils.base_utils import Errorlog, resolve_path, pack, unpack
 from structguy.consts import feat_name_category_dict, feature_categories
 from structguy.base_classes import Feature
 
+# Search modes of StructMAn, the suffix of its output names (<session>_<search mode>.features.tsv)
+STRUCTMAN_SEARCH_MODES = ('fast', 'balanced', 'deep')
+
 class OutputCapture:
     def __init__(self):
         self.captured_output = ""
@@ -124,6 +127,8 @@ class Config:
         self.path_to_processed_features_file = None
         self.path_to_imputed_features_file = None
         self.path_structural_feature_table = None
+        # Folder of StructMAn's structure alignments (--fetch_alignments), the source of the 'structural' MSA
+        self.path_to_structman_alignments = None
         self.path_to_multi_savs_table = None
         self.outfolder = None
         self.skip_final_model = False
@@ -682,6 +687,23 @@ class Config:
 
             elif opt == 'msa_folder_path':
                 self.msa_folder_path = arg
+
+            elif opt == 'Path_to_structman_alignments_folder':
+                self.path_to_structman_alignments = arg
+
+        if self.path_to_structman_alignments is None and self.path_structural_feature_table is not None:
+            # Ported from 0772c63: StructMAn names the folder like the feature file, alignments_<search mode> next to
+            # <session>_<search mode>.features.tsv. A plain alignments folder is from before the search modes, and next
+            # to a feature file of a mode it is the output of an earlier run.
+            feature_dir = os.path.dirname(self.path_structural_feature_table)
+            stem = os.path.basename(self.path_structural_feature_table).split('.')[0]
+            search_mode = stem.rsplit('_', 1)[-1]
+            if search_mode in STRUCTMAN_SEARCH_MODES:
+                default_alignments = f'{feature_dir}/alignments_{search_mode}'
+            else:
+                default_alignments = f'{feature_dir}/alignments'
+            if os.path.isdir(default_alignments):
+                self.path_to_structman_alignments = default_alignments
 
         if self.mmseqs_search_db_ref50 != '':
             self.search_dbs.append('ref50')
@@ -2209,6 +2231,10 @@ def categorize_feat_by_name(featname):
         return feat_name_category_dict[featname]
     if featname.count('GPW ref') > 0:
         return 0, None
+    # The features of the structural-alignment MSA (PSIC, GEMME, AA rates of the aligned structures) are structural
+    # features: they come from StructMAn's structure alignments, not from a sequence search
+    if featname.endswith(' MSA structural'):
+        return 6, 2
     if featname.count('MSA ') > 0:
         return 0, None
 
