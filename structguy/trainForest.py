@@ -1286,8 +1286,11 @@ def trainRegressionForest(
                     if config.slice_by_slice and current_slice < len(cv_slice.slice_slices):
                         nested_proc_id = current_slice
                         packed_slice_slice = cv_slice.slice_slices[current_slice]
-                        remote_proc_ids.append(remote_function.remote(packed_slice_slice, store, f'{proc_id}_{nested_proc_id}', sub_share, config_ref_container, nested_proc_id))
-                        not_ready = remote_proc_ids
+                        # Bug fix (fixed in dcb8c73 by the rewrite of this loop): only the unfinished tasks stay in
+                        # the wait list. Before, the finished first task stayed in it and was collected again for
+                        # every following sub-slice, so the final model averaged the booster of the first sub-slice
+                        # four times next to the three others (4/7 of the weight instead of 1/4).
+                        not_ready = list(not_ready) + [remote_function.remote(packed_slice_slice, store, f'{proc_id}_{nested_proc_id}', sub_share, config_ref_container, nested_proc_id)]
                         current_slice += 1
 
                 remote_proc_ids = not_ready
