@@ -1171,9 +1171,14 @@ def refit_model(config: Config, preloaded_model=None):
             "colsample_bylevel": float(_tp["colsample_bylevel"]),
             "colsample_bynode": float(_tp["colsample_bynode"]),
             "max_delta_step": float(_tp["max_delta_step"]),
-            "gamma": float(_tp["gamma"]),
+            # gamma 0 and min_child_weight at most 5 instead of the trained values: the targets are scaled to [0, 1] and an
+            # assay has a few hundred to a few thousand samples, so the trained gamma (4.5 in hp_for_ptt_xgb) blocked every
+            # split on small assays and the refit only added constant leaves; early stopping and the revert guard below
+            # keep the refit from overfitting (ProteinGym CV prototype, 10 assays: random split 0.533 -> 0.628,
+            # contiguous 0.446 -> 0.461; in_depth_analyses/proteingym_calibration/refit_calibration_prototype.py)
+            "gamma": 0.0,
             "learning_rate": float(_tp["learning_rate"]),
-            "min_child_weight": float(_tp["min_child_weight"]),
+            "min_child_weight": min(5.0, float(_tp["min_child_weight"])),
             "subsample": float(_tp["subsample"]),
             "disable_default_eval_metric": True,
             "max_cat_to_onehot": int(_tp["max_cat_to_onehot"]),
