@@ -1185,7 +1185,10 @@ def refit_model(config: Config, preloaded_model=None):
             "max_cat_threshold": int(_tp["max_cat_threshold"]),
         }
 
-        num_of_rounds = 200
+        # at most 1000 rounds (early-stopping patience 20%): with the trained subsampling each tree is weak, and the ProteinGym
+        # CV prototype gained up to 1000 rounds (10 assays, random / contiguous split: 200 rounds 0.629 / 0.461, 500 rounds
+        # 0.689 / 0.481, 1000 rounds 0.716 / 0.491); 3000 rounds gave 0.740 / 0.497 for 2.3 times the refit time
+        num_of_rounds = 1000
 
         callbacks = []
         evals = []
