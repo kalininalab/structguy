@@ -1142,6 +1142,26 @@ def refit_model(config: Config, preloaded_model=None):
             refit_booster_list.append((booster, feat_names))
             continue
 
+        # Targets onto the scale of this booster's own predictions (per DMS: mean and std of the targets moved onto the
+        # mean and std of the booster's predictions on the same samples). With the raw [0, 1] targets each refit also
+        # learned a shift of scale, and early stopping ends it at a different point per refit, so the test predictions
+        # of the five fold models were offset against each other: on the benchmark metric (the 5 test folds pooled per
+        # fold type) the 1000-round refit fell below the model without refit on the contiguous folds. 8 ProteinGym
+        # assays, pooled, contiguous / modulo / random: no refit 0.628 / 0.628 / 0.628, raw targets 0.518 / 0.621 /
+        # 0.714, calibrated 0.636 / 0.656 / 0.751 (in_depth_analyses/proteingym_calibration/refit_pooled_prototype.py)
+        all_X = numpy.array(train_X + eval_X)
+        all_Y = numpy.array(train_Y + eval_Y, dtype=float)
+        all_codes = numpy.array(train_codes + eval_codes)
+        base_pred = booster.predict(DMatrix(all_X, feature_names=feat_names, feature_types=cat_vec,
+                                            enable_categorical=True))
+        for code in numpy.unique(all_codes):
+            sel = all_codes == code
+            y_std = all_Y[sel].std()
+            if y_std > 0:
+                all_Y[sel] = (all_Y[sel] - all_Y[sel].mean()) / y_std * base_pred[sel].std() + base_pred[sel].mean()
+        n_train = len(train_Y)
+        train_Y, eval_Y = list(all_Y[:n_train]), list(all_Y[n_train:])
+
         config.logger.info(
             f"refit_model: warm-starting booster on {len(train_Y)} train / {len(eval_Y)} eval samples, "
             f"{len(feat_names)} features, {len(first_eval_positions)} leading + {len(random_eval_positions)} "
@@ -1175,7 +1195,8 @@ def refit_model(config: Config, preloaded_model=None):
             # assay has a few hundred to a few thousand samples, so the trained gamma (4.5 in hp_for_ptt_xgb) blocked every
             # split on small assays and the refit only added constant leaves; early stopping and the revert guard below
             # keep the refit from overfitting (ProteinGym CV prototype, 10 assays: random split 0.533 -> 0.628,
-            # contiguous 0.446 -> 0.461; in_depth_analyses/proteingym_calibration/refit_calibration_prototype.py)
+            # contiguous 0.446 -> 0.461, mean of the per-fold Spearman;
+            # in_depth_analyses/proteingym_calibration/refit_calibration_prototype.py)
             "gamma": 0.0,
             "learning_rate": float(_tp["learning_rate"]),
             "min_child_weight": min(5.0, float(_tp["min_child_weight"])),
@@ -1187,7 +1208,8 @@ def refit_model(config: Config, preloaded_model=None):
 
         # at most 1000 rounds (early-stopping patience 20%): with the trained subsampling each tree is weak, and the ProteinGym
         # CV prototype gained up to 1000 rounds (10 assays, random / contiguous split: 200 rounds 0.629 / 0.461, 500 rounds
-        # 0.689 / 0.481, 1000 rounds 0.716 / 0.491); 3000 rounds gave 0.740 / 0.497 for 2.3 times the refit time
+        # 0.689 / 0.481, 1000 rounds 0.716 / 0.491, mean of the per-fold Spearman); 3000 rounds gave 0.740 / 0.497 for 2.3
+        # times the refit time
         num_of_rounds = 1000
 
         callbacks = []
