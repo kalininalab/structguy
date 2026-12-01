@@ -121,6 +121,9 @@ class Config:
         self.plot_trees = False
 
         self.overwrite = False
+        # Seconds after which a single GEMME run is killed (None: no limit): JET can loop forever on degenerate
+        # alignments; the largest alignments take well below an hour
+        self.gemme_timeout = 7200
         self.dataset_name = ''
         self.path_to_sequence_fasta = None
         self.path_to_features_file = None
@@ -687,6 +690,9 @@ class Config:
 
             elif opt == 'msa_folder_path':
                 self.msa_folder_path = arg
+
+            elif opt == 'gemme_timeout':
+                self.gemme_timeout = None if arg == 'None' else float(arg)
 
             elif opt == 'Path_to_structman_alignments_folder':
                 self.path_to_structman_alignments = arg

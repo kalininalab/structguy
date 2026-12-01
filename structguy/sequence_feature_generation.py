@@ -741,7 +741,10 @@ def unstage_dotless_gemme_output(msa_folder_path, stage_path, subfolder):
     shutil.rmtree(f'{msa_folder_path}/{stage_subfolder.split("/")[0]}', ignore_errors=True)
 
 
-def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1):
+def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope = 1, timeout = None):
+    # timeout (s) per alignment: JET can loop forever on degenerate alignments (it filtered the structural alignments
+    # of three ClinVar proteins down to 10 sequences and then ran for days). The run is killed then, that alignment has
+    # no GEMME predictions, and the container goes on with the next alignment of the chunk.
     lines = []
     staged = []
     for msa_path in chunk:
@@ -765,6 +768,9 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
         lines.append(f'echo "{msaf}"\n')
         #lines.append(f'head -n 1 "{msaf}"\n')
         line = f'python2.7 $GEMME_PATH/gemme.py "{msaf}" -r input -f "{msaf}"\n'
+        if timeout is not None:
+            # coreutils timeout signals its whole process group, so the JET java process of gemme.py is killed too
+            line = f'timeout -k 60 {int(timeout)} {line}'
         lines.append(line)
 
         if scope == 1:
@@ -792,8 +798,8 @@ def call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = True, scope =
         unstage_dotless_gemme_output(msa_folder_path, stage_path, subfolder)
 
 @ray.remote
-def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope):
-    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope)
+def para_gemme(chunk, msa_folder_path, proc_id, overwrite, clean, scope, timeout = None):
+    call_gemme(chunk, msa_folder_path, proc_id, overwrite, clean = clean, scope = scope, timeout = timeout)
     
 
 def calc_gemme_feats(config, samples, prot_id_back_map):
@@ -817,7 +823,7 @@ def calc_gemme_feats(config, samples, prot_id_back_map):
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, True, 1, getattr(config, 'gemme_timeout', None)))
 
     ray.get(process_ids)        
 
@@ -1051,7 +1057,7 @@ def gpw_pipeline(config, samples: SampleSpace):
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
 
     proc_ids = []
     for package in psic_jobs:
@@ -1238,7 +1244,8 @@ def structural_alignment_pipeline(config, samples: SampleSpace) -> dict[str, dic
     config_store = ray.put(config)
     proc_ids = [para_psic.remote(package, config_store) for package in psic_jobs]
     # Own names for the GEMME scripts in the msa folder: the GEMME jobs of gpw_pipeline may still run
-    proc_ids += [para_gemme.remote(chunk, config.msa_folder_path, f'{seq_list_id}_{proc_id}', config.overwrite, False, 2)
+    proc_ids += [para_gemme.remote(chunk, config.msa_folder_path, f'{seq_list_id}_{proc_id}', config.overwrite, False, 2,
+                                   getattr(config, 'gemme_timeout', None))
                  for proc_id, chunk in enumerate(gemme_chunks)]
     # Waited for, unlike in gpw_pipeline: the GEMME output is parsed right after the sequence features are calculated
     ray.get(proc_ids)
@@ -1751,7 +1758,7 @@ def featurize(msa_lists: list[tuple[str, str, str, str]], samples: SampleSpace, 
 
     process_ids = []
     for proc_id, chunk in enumerate(chunks):
-        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2))
+        process_ids.append(para_gemme.remote(chunk, config.msa_folder_path, proc_id, config.overwrite, False, 2, getattr(config, 'gemme_timeout', None)))
 
     #call_gemme(chunk, config.msa_folder_path, 0, None, clean=False, scope=2)
 
