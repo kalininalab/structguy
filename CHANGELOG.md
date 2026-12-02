@@ -1,11 +1,38 @@
 # Changelog
 
-## 1.0.2 - legacy-oct12-v1 (2026-11-23)
+## 1.0.2 - legacy-oct12-v1 (2026-12-02)
 
-Joined release `legacy-oct12-v1` of StructMAn, StructGuy and StructGuy_evaluation. It reproduces the StructGuy model with
-the code state of 12 October 2026 (last commit before: 646d85f, 2026-09-18), trained on the goldstandard
-`goldstandard_strict_v5_2_df`. The model and its features are unchanged against 646d85f. The commits on top only make that
-code read the current StructMAn output and run with the current libraries:
+Joined release `legacy-oct12-v1` of StructMAn, StructGuy and StructGuy_evaluation. It is the StructGuy model with the
+code state of 12 October 2026 (last commit before: 646d85f, 2026-09-18), trained on the goldstandard
+`goldstandard_strict_v5_2_df`, plus the structural-alignment MSA features and the bug fixes listed below.
+
+### Changes to the model of 646d85f
+- Structural-alignment MSA features, ported from the main code (28e5c5b): PSIC, GEMME and amino acid rates computed on
+  the structure alignments that StructMAn 3.0.0 writes with `--fetch_alignments` (`alignments_<search mode>/` next to
+  its feature file, or the project configuration key `Path_to_structman_alignments_folder`). The 17 `... MSA structural`
+  features belong to the group `structural conservation`: `--ablation` drops them, `--no_evo` keeps them. Without the
+  alignments folder, StructGuy computes the features of 646d85f only.
+- `--slice_by_slice` training: the finished first sub-slice task stayed in Ray's wait list and was collected again for
+  every following sub-slice, so the model averaged the first sub-slice booster four times next to the three others
+  (4 of 7 weights). Every sub-slice booster now enters the model once (15ee575).
+- `structguy predict`: a category the model was not trained with (e.g. a `structural_classification` absent from the
+  training set, 71 % of the ProteinGym rows) is a missing value. Before, it got a new code past the trained ones and
+  went down arbitrary branches (c5a194e, from 75bb5ec).
+- Refit of a trained model on new data (the supervised ProteinGym benchmark):
+  - gamma 0 and min_child_weight at most 5 instead of the trained values. The trained gamma (4.5) blocked every split
+    on the [0, 1] targets of a single assay, so early stopping ended the refit at round 0 (a249dcb).
+  - At most 1000 boosting rounds instead of 200; the early-stopping patience stays 20 % of the maximum (a147130).
+  - The targets of each assay are moved onto the mean and standard deviation of the model's own predictions on the same
+    samples. With the raw targets each fold's refit also learned a shift of scale, and the pooled test predictions of
+    the five folds were offset against each other (4450c35).
+- GEMME:
+  - Inputs whose path contains a dot (e.g. RefSeq IDs like `NP_000049.2`) are run in a dotless copy of their folder.
+    GEMME writes all-zero scores for them otherwise (28e5c5b).
+  - Every alignment runs under a timeout, the project configuration key `gemme_timeout` (seconds, default 7200,
+    `None` for none). JET can loop forever on alignments that its filter reduces to about 10 sequences. Such an
+    alignment gets no GEMME scores, and the container continues with the next one (57d6a9f, from main 357bb3a).
+
+### Compatibility with the current StructMAn output and libraries
 
 - StructMAn compatibility and bug fixes, ported from later commits (4736079):
   - `categorize_feat_by_name`: token-based parsing of the `mc`/`sc` profile columns (from d8c0a77)
@@ -35,15 +62,13 @@ code read the current StructMAn output and run with the current libraries:
   - `containers/Containerfile.release`, `containers/build_release_image.sh`: the pre-installed container image of the
     Zenodo record (Ubuntu 24.04, StructMAn and StructGuy of this release, without the search databases)
 
-Not included, on purpose: everything after 646d85f that changes features or the model, e.g. structural-alignment MSAs,
-the interaction-profile (IP) and expanded features, structural DCA, mutant-model features, the newer feature filters, the
+### Not included
+On purpose, everything else after 646d85f that changes features or the model, e.g. the interaction-profile (IP) and
+expanded features, structural DCA, mutant-model features, the newer feature filters, the
 DataSAIL regrouping, the measurement and function-type sample splitting and all HPO changes. Hyperparameter keys that this
 code does not know (for example `local_features_N` and `feat_impact_z`) are ignored.
 
 ### Known issues
-- GEMME writes all-zero scores for MSA folders whose name contains a dot (e.g. RefSeq IDs like `NP_000049.2`):
-  the JET trace is 0 for those. Affected are the `gpw_close`/`gpw_distant` GEMME features. StructGuy_evaluation reruns
-  GEMME in dotless folders for ProteinGym ClinVar (`datasets/ProteinGym_ClinVar/Output/pg_clinvar_legacy/gemme_rerun`).
 - `ray_init(stop_existing=True)` of StructMAn calls `ray stop`, which kills every other Ray job of the same user on the
   machine. Never run two StructGuy jobs on one machine at the same time.
 - `structguy predict` with `target_values` in the project configuration but without `Path_to_multi_savs_table` stops

@@ -2,8 +2,10 @@
 
 ## Release legacy-oct12-v1
 This branch (`legacy_oct12`, StructGuy 1.0.2) is the StructGuy part of the joined release `legacy-oct12-v1`: the code
-state of 12 October 2026, made compatible with the current StructMAn output and libraries, without any later feature or
-model changes. See [CHANGELOG.md](CHANGELOG.md) for what differs from that state. The same tag marks the matching commits
+state of 12 October 2026, made compatible with the current StructMAn output and libraries. On top of that state it has
+the structural-alignment MSA features, bug fixes of the training, the prediction and the refit, and a timeout for GEMME;
+it has none of the other later feature or model changes. See [CHANGELOG.md](CHANGELOG.md) for what differs from that
+state. The same tag marks the matching commits
 in the three repositories:
 
 | Repository | Tag | Content |
@@ -33,6 +35,20 @@ structguy predict -i [name_of_dataset.structguy_project.conf] -m [model.dump] -n
 * `--vram 0.7` Fraction of the GPU memory StructGuy may use.
 * `--slice_by_slice` Trains the boosters of the model one after the other, each with the full GPU share, instead of in parallel.
 * `--hp` Hyperparameter file; keys unknown to this version are ignored.
+
+The structural-alignment MSA features need the structure alignments of StructMAn: run StructMAn with
+`--fetch_alignments`, which writes `alignments_<search mode>/` next to its feature file. `structguy generate_features`
+finds that folder by itself; the project configuration key `Path_to_structman_alignments_folder` sets another one.
+Without the alignments, StructGuy does not compute the structural MSA features. The key `gemme_timeout` limits every GEMME
+run to that many seconds (default 7200, `None` for no limit).
+
+Results of the release model (StructGuy_evaluation, tag `legacy-oct12-v1`):
+
+| Benchmark | Result |
+|---|---|
+| ProteinGym zero-shot, 217 assays | mean Spearman 0.5356 (median 0.5495) |
+| ProteinGym supervised, refit on the random, modulo and contiguous folds, 217 assays | mean Spearman 0.6180 (random 0.6970, modulo 0.5896, contiguous 0.5673; 0.5307 without refit) |
+| ProteinGym clinical substitutions, 2,525 proteins | mean protein-wise ROC AUC 0.9066 (pooled 0.9239) |
 
 StructGuy_evaluation (tag `legacy-oct12-v1`, `README.md`, section *Legacy release*) has the project configurations and
 run scripts of all legacy benchmarks, and describes how to rerun the training and the predictions from the Zenodo files.
