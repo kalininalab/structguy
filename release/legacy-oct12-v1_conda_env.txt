@@ -1,6 +1,6 @@
 # Conda environment of the GPU steps of release legacy-oct12-v1 (build_model, predict, supervised benchmark).
 # Exported with `conda list --export` from the environment the runs used. The structguy=1.0.1 and structman=3.0.0 entries
-# are the installed packages of that environment: the legacy StructGuy 1.0.2 was put in front of them through PYTHONPATH,
+# are the installed packages of that environment: the legacy StructGuy of this release was put in front of them through PYTHONPATH,
 # and structman was StructMAn 3.0.0 (tag legacy-oct12-v1 of kalininalab/StructMAn). xgboost 3.4.1 was built from source with RMM
 # support (install_xgboost_rmm.sh).
 # This file may be used to create an environment using:

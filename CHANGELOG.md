@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.0.2 - legacy-oct12-v1 (2026-12-02)
+## 1.1.0 - legacy-oct12-v1 (2026-12-03)
 
 Joined release `legacy-oct12-v1` of StructMAn, StructGuy and StructGuy_evaluation. It is the StructGuy model with the
 code state of 12 October 2026 (last commit before: 646d85f, 2026-09-18), trained on the goldstandard

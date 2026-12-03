@@ -1,7 +1,7 @@
 # StructGuy
 
 ## Release legacy-oct12-v1
-This branch (`legacy_oct12`, StructGuy 1.0.2) is the StructGuy part of the joined release `legacy-oct12-v1`: the code
+This branch (`legacy_oct12`, StructGuy 1.1.0) is the StructGuy part of the joined release `legacy-oct12-v1`: the code
 state of 12 October 2026, made compatible with the current StructMAn output and libraries. On top of that state it has
 the structural-alignment MSA features, bug fixes of the training, the prediction and the refit, and a timeout for GEMME;
 it has none of the other later feature or model changes. See [CHANGELOG.md](CHANGELOG.md) for what differs from that
@@ -11,7 +11,7 @@ in the three repositories:
 | Repository | Tag | Content |
 |---|---|---|
 | [StructMAn](https://github.com/kalininalab/StructMAn) | `legacy-oct12-v1` | StructMAn 3.0.0 (also tagged `3.0.0`) |
-| [structguy](https://github.com/kalininalab/structguy) | `legacy-oct12-v1` | StructGuy 1.0.2 (this branch) |
+| [structguy](https://github.com/kalininalab/structguy) | `legacy-oct12-v1` | StructGuy 1.1.0 (this branch) |
 | [StructGuy_evaluation](https://github.com/kalininalab/StructGuy_evaluation) | `legacy-oct12-v1` | Configurations, scripts and results of the legacy benchmarks |
 
 Install StructMAn from the public repository [kalininalab/StructMAn](https://github.com/kalininalab/StructMAn) at the tag
@@ -93,7 +93,7 @@ The script installs the dependencies into the environment (DataSAIL, cupy, the c
 >In addition to downloading the search tables, this script splits them for the [MMSEQS2](https://github.com/soedinglab/MMseqs2) searches. Dependant on the available number of CPUs, **this step can take multiple hours**.
 
 ### Container image
-The Zenodo record [10.5281/zenodo.24501886](https://doi.org/10.5281/zenodo.24501886) also has an image with StructMAn 3.0.0 and StructGuy 1.0.2 installed by their installers (`structguy_legacy-oct12-v1_image.tar.zst`, built with `containers/build_release_image.sh` from `containers/Containerfile.release`). It has no UniRef databases, so it runs StructMAn and the training and prediction from feature tables, but not `structguy generate_features`. xgboost in the image is built for the CUDA architectures 70 to 90 (V100 and newer). Load it and run StructGuy with one GPU:
+The Zenodo record [10.5281/zenodo.24501886](https://doi.org/10.5281/zenodo.24501886) also has an image with StructMAn 3.0.0 and StructGuy 1.1.0 installed by their installers (`structguy_legacy-oct12-v1_image.tar.zst`, built with `containers/build_release_image.sh` from `containers/Containerfile.release`). It has no UniRef databases, so it runs StructMAn and the training and prediction from feature tables, but not `structguy generate_features`. xgboost in the image is built for the CUDA architectures 70 to 90 (V100 and newer). Load it and run StructGuy with one GPU:
 ```
 zstd -dc structguy_legacy-oct12-v1_image.tar.zst | docker load
 docker run --rm --gpus all -u $(id -u):$(id -g) -v $PWD:$PWD -w $PWD localhost/structguy:legacy-oct12-v1 \

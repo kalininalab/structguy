@@ -31,7 +31,7 @@ RUN source ~/miniforge3/etc/profile.d/conda.sh && conda clean -afy \
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
 LABEL org.opencontainers.image.title="StructGuy legacy-oct12-v1" \
-      org.opencontainers.image.description="StructMAn 3.0.0 and StructGuy 1.0.2 (release legacy-oct12-v1), without UniRef" \
+      org.opencontainers.image.description="StructMAn 3.0.0 and StructGuy 1.1.0 (release legacy-oct12-v1), without UniRef" \
       org.opencontainers.image.source="https://github.com/kalininalab/structguy/tree/legacy-oct12-v1" \
       org.opencontainers.image.version="legacy-oct12-v1"
 ENV HOME=/home/structguy
