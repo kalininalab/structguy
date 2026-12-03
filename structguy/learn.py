@@ -944,7 +944,8 @@ def evaluate_dataset(config: Config, preloaded_model=None):
         words = [prot_id, aac, str(pred_value), str(combined_y_std[pos])]
 
         if config.target_values is not None:
-            eval_words = words[:]
+            # Protein ID, SAV and prediction: the eval headers have no Tree STD column
+            eval_words = words[:3]
             eval_words.append(str(combined_test_targets[pos]))
             full_eval_words = eval_words[:]
 
