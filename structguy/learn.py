@@ -622,6 +622,7 @@ def evaluate_dataset(config: Config, preloaded_model=None):
         combined_sample_id_list = []
         new_sample_id_list = []
         new_y_pred = []
+        new_y_std = []
         new_test_targets = []
         for pos, sample_id in enumerate(sample_id_list):
             pred_value = y_pred[pos]
@@ -638,13 +639,17 @@ def evaluate_dataset(config: Config, preloaded_model=None):
                 new_test_targets.append(true_value)
                 new_sample_id_list.append(sample_id)
                 new_y_pred.append(pred_value)
+                # The STD only for the samples that get a row: a single SAV without target (measured only within
+                # multi SAVs) shifted all following STD values onto the wrong rows
+                new_y_std.append(pred_std)
+                combined_y_std.append(pred_std)
             elif config.target_values is None:
                 new_sample_id_list.append(sample_id)
                 new_y_pred.append(pred_value)
+                new_y_std.append(pred_std)
                 combined_sample_id_list.append(sample_id)
                 combined_y_pred.append(pred_value)
-
-            combined_y_std.append(pred_std)
+                combined_y_std.append(pred_std)
 
         for prot_id, aacs, effect in multi_savs:
             individual_effect_preds = []
@@ -663,6 +668,7 @@ def evaluate_dataset(config: Config, preloaded_model=None):
 
         test_targets = new_test_targets
         y_pred = new_y_pred
+        y_std = new_y_std
         sample_id_list = new_sample_id_list
 
     else:
