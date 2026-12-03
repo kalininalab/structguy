@@ -203,6 +203,8 @@ def build_lasso(config: Config):
         name_add += '_ablated'
     if config.no_evo:
         name_add += '_no_evo'
+    if getattr(config, 'no_interaction', False):
+        name_add += '_no_interaction'
     if config.random_split:
         name_add += '_random_split'
 

@@ -466,6 +466,8 @@ def learn(config: Config):
             name_add = f'{name_add}_ablated'
         if config.no_evo:
             name_add = f'{name_add}_no_evo'
+        if getattr(config, 'no_interaction', False):
+            name_add = f'{name_add}_no_interaction'
 
         modelfile = f"{config.outfolder}/StructGuy_trained_on_{config.dataset_name}{name_add}.dump"
 

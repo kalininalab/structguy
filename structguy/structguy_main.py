@@ -57,6 +57,7 @@ def parse_arguments(argument_start = 2, manual_args = None):
                 'slice_by_slice',
                 'ablation',
                 'no_evo',
+                'no_interaction',
                 'cuda_async_pool'
             ]
             opts, args = getopt.getopt(argv, "i:n:m:d", long_paras)
@@ -109,6 +110,7 @@ def parse_arguments(argument_start = 2, manual_args = None):
     slice_by_slice = False
     ablation = False
     no_evo = False
+    no_interaction = False
     cuda_async_pool = False
 
     for opt, arg in opts:
@@ -220,6 +222,9 @@ def parse_arguments(argument_start = 2, manual_args = None):
         if opt == '--no_evo':
             no_evo = True
 
+        if opt == '--no_interaction':
+            no_interaction = True
+
         if opt == '--cuda_async_pool':
             cuda_async_pool = True
 
@@ -246,6 +251,7 @@ def parse_arguments(argument_start = 2, manual_args = None):
     config.slice_by_slice = slice_by_slice
     config.ablation = ablation
     config.no_evo = no_evo
+    config.no_interaction = no_interaction
     config.path_to_model = path_to_model
     config.model_name = model_name
     config.overwrite = overwrite

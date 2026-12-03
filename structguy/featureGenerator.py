@@ -203,6 +203,12 @@ def parseLines(
                 if feat_cat == 'evolutionary':
                     continue
 
+            # Ablation without the interaction features: the contacts to other proteins (PPI) and to ligands, ions,
+            # metals, sugars, DNA, RNA and peptides (non-PPI)
+            if getattr(config, 'no_interaction', False):
+                if feat.group == 'PPI contacts' or feat.group == 'non-PPI contacts':
+                    continue
+
             try:
                 value = feat.value_from_string(x)
             except:
