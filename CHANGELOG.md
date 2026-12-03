@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased (after 1.1.0)
+
+### Fixed
+- `structguy predict` with a multi-SAV table: the column `Tree STD` of the predictions and the column
+  `Error-STD-Correlation` of the protein-wise results were on the wrong rows. The STD of a single SAV without a target
+  value (measured only as part of multi SAVs) still entered the STD column, while its row did not. Every following STD
+  shifted by one row, and multi-SAV rows got an STD, too. In release 1.1.0 this concerns the ProteinGym predictions
+  (92,267 such single SAVs), not the ClinVar ones (no multi-SAV table). Predicted values, Spearman and AUC were not
+  affected (db27e71, as on main). Note: `Tree STD` is not a spread over trees. It is the standard deviation of a
+  sample's SHAP contributions over the features, averaged over the boosters of the model.
+- `structguy predict` with target values: the rows of `predictions_..._with_eval.tsv` and `..._full_eval.tsv` held
+  the `Tree STD` after the prediction, while their headers have no such column. Every column after the prediction
+  was one off, and `True value` held the STD (f1c740e, as on main).
+
+### Added
+- `--no_interaction` for `build_model` and `build_lasso`: an ablation without the interaction features, the groups
+  `PPI contacts` (123 features: contacts to other chains and homomers) and `non-PPI contacts` (411 features: ligands,
+  ions, metals, sugars, DNA, RNA, peptides). Like `--ablation` and `--no_evo`, it filters while parsing the feature
+  table, so use it with `--overwrite`. Models get the suffix `_no_interaction` (113f2d1).
+
 ## 1.1.0 - legacy-oct12-v1 (2026-12-03)
 
 Joined release `legacy-oct12-v1` of StructMAn, StructGuy and StructGuy_evaluation. It is the StructGuy model with the
@@ -69,6 +89,7 @@ DataSAIL regrouping, the measurement and function-type sample splitting and all 
 code does not know (for example `local_features_N` and `feat_impact_z`) are ignored.
 
 ### Known issues
+- The `Tree STD` of predictions with a multi-SAV table is on the wrong rows (fixed after 1.1.0, see above).
 - `ray_init(stop_existing=True)` of StructMAn calls `ray stop`, which kills every other Ray job of the same user on the
   machine. Never run two StructGuy jobs on one machine at the same time.
 - `structguy predict` with `target_values` in the project configuration but without `Path_to_multi_savs_table` stops
